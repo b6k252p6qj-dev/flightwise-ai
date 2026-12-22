@@ -105,6 +105,7 @@ class TravelState:
     budget_currency_mismatch: bool = False
     last_error: Optional[Dict[str, str]] = None
     last_llm_error: Optional[str] = None
+    last_llm_error_detail: Optional[str] = None
 
 
 @dataclass
@@ -1146,6 +1147,14 @@ class FlightWiseAssistant:
                 timeout=45,
                 think=False,
             )
+        if self.llm_provider == "gemini":
+            return core.chat_with_gemini(
+                messages=messages,
+                tools=AGENT_TOOLS,
+                model=model,
+                base_url=self.engine_status.get("base_url"),
+                timeout=45,
+            )
         return core.chat_with_openai_compatible(
             messages=messages,
             tools=AGENT_TOOLS,
@@ -1276,17 +1285,28 @@ class FlightWiseAssistant:
         intent = "conversation"
         final_content = ""
         nudged_for_tool = False
+        active_model = model
 
         for step in range(1, MAX_AGENT_STEPS + 1):
             try:
-                response_msg = self._call_llm_chat(messages=messages, model=model)
+                response_msg = self._call_llm_chat(messages=messages, model=active_model)
+            except core.LLMAPIError as exc:
+                code_str = f"HTTP {exc.status_code}" if exc.status_code else (exc.error_status or "error")
+                state.last_llm_error = f"{exc.provider} {code_str}"
+                state.last_llm_error_detail = str(exc)
+                return None
             except Exception as exc:
                 # Record a safe, secret-free diagnostic reason and fall back honestly
-                state.last_llm_error = f"{self.llm_provider} LLM unavailable ({type(exc).__name__})"
+                state.last_llm_error = f"{self.llm_provider} unavailable ({type(exc).__name__})"
+                state.last_llm_error_detail = f"{self.llm_provider} failed with {type(exc).__name__}."
                 return None
 
             if not isinstance(response_msg, dict):
                 return None
+
+            if response_msg.get("_model_used"):
+                active_model = str(response_msg["_model_used"])
+                self.engine_status["model"] = active_model
 
             tool_calls = response_msg.get("tool_calls") or []
             content = str(response_msg.get("content") or "").strip()
@@ -1297,7 +1317,10 @@ class FlightWiseAssistant:
                 # prompt it once to call rank_and_compare_flights or inspect_current_offers.
                 if state.offers and not tool_trace and not nudged_for_tool:
                     nudged_for_tool = True
-                    messages.append({"role": "assistant", "content": content})
+                    asst_turn = {"role": "assistant", "content": content}
+                    if response_msg.get("_gemini_parts"):
+                        asst_turn["_gemini_parts"] = response_msg["_gemini_parts"]
+                    messages.append(asst_turn)
                     messages.append({
                         "role": "user",
                         "content": (
@@ -1320,11 +1343,14 @@ class FlightWiseAssistant:
                         tc_copy["id"] = f"call_{step}_{tc_idx}"
                     normalized_tcs.append(tc_copy)
 
-            messages.append({
+            asst_msg_entry = {
                 "role": "assistant",
                 "content": content,
                 "tool_calls": normalized_tcs,
-            })
+            }
+            if response_msg.get("_gemini_parts"):
+                asst_msg_entry["_gemini_parts"] = response_msg["_gemini_parts"]
+            messages.append(asst_msg_entry)
 
             for tc_idx, tc in enumerate(normalized_tcs):
                 fn = tc.get("function") if isinstance(tc, dict) else {}
@@ -1384,11 +1410,13 @@ class FlightWiseAssistant:
             not state.offers and not state.last_error and intent == "conversation"
         )
 
+        state.last_llm_error = None
+        state.last_llm_error_detail = None
         provider_label = self.engine_status.get("provider_label") or "Native Tools"
         return AssistantReply(
             message=final_content,
             mode_used="llm",
-            mode_label=f"AI Agent ({model} · {provider_label})",
+            mode_label=f"AI Agent ({active_model} · {provider_label})",
             intent="clarify" if needs_clarification else intent,
             tool_trace=tool_trace,
             error=state.last_error,

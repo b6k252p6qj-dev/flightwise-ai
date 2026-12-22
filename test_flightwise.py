@@ -6,6 +6,7 @@ plus mocked network failure modes so tests run reliably offline and never expose
 
 from __future__ import annotations
 
+import io
 import json
 import socket
 import unittest
@@ -603,6 +604,228 @@ class TestStreamlitAppRendering(unittest.TestCase):
             at_err.chat_input[0].set_value("Baghdad to Zurich on 2027-01-15").run()
             self.assertFalse(at_err.exception, f"Error state crashed app: {at_err.exception}")
             self.assertEqual(at_err.session_state["travel_state"].last_error["category"], "dns_error")
+
+
+class _FakeHTTPResponse:
+    def __init__(self, payload):
+        self._raw = json.dumps(payload).encode("utf-8")
+
+    def read(self):
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class TestGeminiIntegration(unittest.TestCase):
+    def setUp(self):
+        core._GEMINI_DISCOVERED_MODELS_CACHE.clear()
+
+    def test_gemini_native_multiturn_tool_calling_preserves_thought_signature(self):
+        """Verify native Gemini :generateContent auth header, schema, thoughtSignature preservation, and tool loop."""
+        captured_requests = []
+        sample_payload = load_sample_drct_payload()
+
+        responses = [
+            {
+                "candidates": [{
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            {
+                                "functionCall": {"name": "lookup_airports", "args": {"query": "Baghdad"}},
+                                "thoughtSignature": "sig_turn1_bgw",
+                            },
+                            {
+                                "functionCall": {"name": "lookup_airports", "args": {"query": "Zurich"}},
+                                "thoughtSignature": "sig_turn1_zrh",
+                            },
+                        ],
+                    }
+                }]
+            },
+            {
+                "candidates": [{
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            {
+                                "functionCall": {
+                                    "name": "search_flights",
+                                    "args": {
+                                        "origin_code": "BGW",
+                                        "destination_code": "ZRH",
+                                        "departure_date": "2027-01-15",
+                                    },
+                                },
+                                "thoughtSignature": "sig_turn2_search",
+                            }
+                        ],
+                    }
+                }]
+            },
+            {
+                "candidates": [{
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            {"text": "Found 12 live flights from BGW to ZRH on 2027-01-15. Top pick: Turkish Airlines at €545.44."}
+                        ],
+                    }
+                }]
+            },
+        ]
+
+        def fake_urlopen(req, timeout=45):
+            body = json.loads(req.data.decode("utf-8")) if req.data else None
+            captured_requests.append((req.full_url, dict(req.header_items()), body))
+            return _FakeHTTPResponse(responses.pop(0))
+
+        airports = core.load_airports()
+        with mock.patch.dict("os.environ", {"GEMINI_API_KEY": "AIzaSyTestFakeKeyValue1234567890"}, clear=True), \
+             mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            assistant = FlightWiseAssistant(
+                airports_db=airports,
+                search_fn=lambda o, d, dt: sample_payload,
+                use_llm=True,
+                engine_status={
+                    "available": True,
+                    "provider": "gemini",
+                    "provider_label": "Google Gemini (Cloud)",
+                    "model": "gemini-flash-latest",
+                    "base_url": core.GEMINI_API_BASE_URL,
+                    "reason": "",
+                },
+            )
+            state = TravelState()
+            reply = assistant.handle_message("Find flights from Baghdad to Zurich on 2027-01-15", state)
+
+        self.assertEqual(reply.mode_used, "llm")
+        self.assertTrue(reply.did_search)
+        self.assertIsNone(state.last_llm_error)
+        self.assertEqual(len(captured_requests), 3)
+
+        # Verify native REST endpoint & x-goog-api-key header (never query param)
+        url1, headers1, body1 = captured_requests[0]
+        self.assertIn(":generateContent", url1)
+        self.assertNotIn("key=", url1)
+        self.assertEqual(headers1.get("X-goog-api-key"), "AIzaSyTestFakeKeyValue1234567890")
+        self.assertIn("functionDeclarations", body1["tools"][0])
+
+        # Verify step 2 preserved exact thoughtSignature parts and sent functionResponse objects
+        _, _, body2 = captured_requests[1]
+        model_contents = [c for c in body2["contents"] if c["role"] == "model"]
+        self.assertTrue(model_contents)
+        sigs = [p.get("thoughtSignature") for p in model_contents[0]["parts"]]
+        self.assertEqual(sigs, ["sig_turn1_bgw", "sig_turn1_zrh"])
+        func_resp_parts = [
+            p for c in body2["contents"] if c["role"] == "user"
+            for p in c["parts"] if "functionResponse" in p
+        ]
+        self.assertEqual(len(func_resp_parts), 2)
+
+    def test_gemini_404_triggers_model_discovery_and_succeeds(self):
+        """When default model returns 404, query /v1beta/models and succeed with an active Flash model."""
+        called_urls = []
+
+        def fake_urlopen(req, timeout=45):
+            url = req.full_url
+            called_urls.append(url)
+            if url.endswith("/models"):
+                return _FakeHTTPResponse({
+                    "models": [
+                        {"name": "models/gemini-2.0-flash", "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/gemini-3.6-flash", "supportedGenerationMethods": ["generateContent"]},
+                    ]
+                })
+            if "gemini-3.6-flash:generateContent" in url:
+                return _FakeHTTPResponse({
+                    "candidates": [{"content": {"role": "model", "parts": [{"text": "Hello from discovered model!"}]}}]
+                })
+            err_body = json.dumps({
+                "error": {"code": 404, "message": "Model not found", "status": "NOT_FOUND"}
+            }).encode("utf-8")
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(err_body))
+
+        with mock.patch.dict("os.environ", {"GEMINI_API_KEY": "AIzaSyTestKeyDiscovery1234567890"}, clear=True), \
+             mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            msg = core.chat_with_gemini(
+                messages=[{"role": "user", "content": "Hello"}],
+                model="gemini-deprecated-model",
+            )
+
+        self.assertEqual(msg["content"], "Hello from discovered model!")
+        self.assertEqual(msg["_model_used"], "gemini-3.6-flash")
+        self.assertTrue(any(u.endswith("/models") for u in called_urls))
+
+    def test_gemini_http_error_redacts_secrets_and_falls_back_cleanly(self):
+        """HTTP 429/403 errors must capture status code, redact secrets, and fall back without breaking DRCT search."""
+        fake_secret = "AIzaSySuperSecretKeyNeverLeak99999"
+        sample_payload = load_sample_drct_payload()
+
+        def raise_429(req, timeout=45):
+            if req.full_url.endswith("/models"):
+                return _FakeHTTPResponse({"models": []})
+            err_body = json.dumps({
+                "error": {
+                    "code": 429,
+                    "message": f"Quota exceeded for key {fake_secret}",
+                    "status": "RESOURCE_EXHAUSTED",
+                }
+            }).encode("utf-8")
+            raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, io.BytesIO(err_body))
+
+        airports = core.load_airports()
+        with mock.patch.dict("os.environ", {"GEMINI_API_KEY": fake_secret}, clear=True), \
+             mock.patch("urllib.request.urlopen", side_effect=raise_429):
+            assistant = FlightWiseAssistant(
+                airports_db=airports,
+                search_fn=lambda o, d, dt: sample_payload,
+                use_llm=True,
+                engine_status={
+                    "available": True,
+                    "provider": "gemini",
+                    "provider_label": "Google Gemini (Cloud)",
+                    "model": "gemini-flash-latest",
+                    "base_url": core.GEMINI_API_BASE_URL,
+                    "reason": "",
+                },
+            )
+            state = TravelState()
+            reply = assistant.handle_message(
+                "Find me an affordable flight from Baghdad to Zurich on 2027-01-15 under €1,500",
+                state,
+            )
+
+        self.assertEqual(reply.mode_used, "fallback")
+        self.assertEqual(len(state.ranked_offers), 12)
+        self.assertIn("429", state.last_llm_error)
+        self.assertIn("RESOURCE_EXHAUSTED", state.last_llm_error_detail)
+        self.assertNotIn(fake_secret, state.last_llm_error)
+        self.assertNotIn(fake_secret, state.last_llm_error_detail)
+
+    def test_gemini_403_invalid_key_stops_without_retrying_other_models(self):
+        """HTTP 403 invalid API key should raise immediately without retrying fallback models."""
+        attempts = []
+
+        def raise_403(req, timeout=45):
+            attempts.append(req.full_url)
+            err_body = json.dumps({
+                "error": {"code": 403, "message": "API key not valid. Please pass a valid API key.", "status": "PERMISSION_DENIED"}
+            }).encode("utf-8")
+            raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, io.BytesIO(err_body))
+
+        with mock.patch.dict("os.environ", {"GOOGLE_API_KEY": "AIzaSyBadKey1234567890"}, clear=True), \
+             mock.patch("urllib.request.urlopen", side_effect=raise_403):
+            with self.assertRaises(core.LLMAPIError) as ctx:
+                core.chat_with_gemini(messages=[{"role": "user", "content": "Hi"}])
+
+        self.assertEqual(ctx.exception.status_code, 403)
+        self.assertEqual(ctx.exception.error_status, "PERMISSION_DENIED")
+        self.assertEqual(len(attempts), 1)
 
 
 if __name__ == "__main__":

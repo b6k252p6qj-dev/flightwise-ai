@@ -1483,6 +1483,9 @@ if not has_offers:
                 )
 
             render_conversation_thread(st.session_state["messages"], container_height=430)
+            if state.last_llm_error_detail and last_used_fallback:
+                with st.expander("Why is Rule-Based Fallback active? (Safe LLM diagnostics)", expanded=False):
+                    st.caption(state.last_llm_error_detail)
 
 else:
     # Active Agent Workspace: Left = Agent Conversation, Right = Agent's Live Flight Intelligence
@@ -1506,6 +1509,9 @@ else:
                 st.rerun()
 
         render_conversation_thread(st.session_state["messages"], container_height=540)
+        if state.last_llm_error_detail and last_used_fallback:
+            with st.expander("Why is Rule-Based Fallback active? (Safe LLM diagnostics)", expanded=False):
+                st.caption(state.last_llm_error_detail)
 
         st.caption("Ask a follow-up:")
         followups = [

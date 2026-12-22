@@ -17,8 +17,66 @@ OLLAMA_CHAT_URL = f"{OLLAMA_BASE_URL}/api/chat"
 DRCT_URL = "https://sandbox-api.drct.aero/offers_search"
 AIRPORTS_FILE = Path(__file__).resolve().parent / "airports.csv"
 
-GEMINI_OPENAI_CHAT_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+GEMINI_DEFAULT_MODEL = "gemini-flash-latest"
+GEMINI_OPENAI_CHAT_URL = f"{GEMINI_API_BASE_URL}/openai/chat/completions"
 GROQ_OPENAI_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
+
+_GEMINI_DISCOVERED_MODELS_CACHE = {}
+
+
+class LLMAPIError(Exception):
+    """Structured, secret-safe exception for LLM HTTP/transport failures."""
+
+    def __init__(self, provider, model, status_code=None, error_status="", safe_message=""):
+        self.provider = provider
+        self.model = model
+        self.status_code = status_code
+        self.error_status = error_status or ""
+        self.safe_message = safe_message or "LLM request failed."
+        code_part = f"HTTP {status_code}" if status_code else "Connection error"
+        status_part = f" ({self.error_status})" if self.error_status else ""
+        super().__init__(f"{provider} {code_part}{status_part}: {self.safe_message}")
+
+
+def _redact_secret_text(text, secret_value=None):
+    """Remove any API keys, bearer tokens, or key query params from diagnostic text."""
+    cleaned = str(text or "")
+    if secret_value:
+        cleaned = cleaned.replace(str(secret_value), "[REDACTED]")
+    cleaned = re.sub(r"AIza[0-9A-Za-z_\-]{10,}", "[REDACTED_KEY]", cleaned)
+    cleaned = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{8,}", r"\1[REDACTED]", cleaned)
+    cleaned = re.sub(r"(?i)([?&]key=)[^&\s]+", r"\1[REDACTED]", cleaned)
+    cleaned = re.sub(r"\b(?:sk|gsk)_[0-9A-Za-z_\-]{8,}", "[REDACTED_KEY]", cleaned)
+    return cleaned.strip()
+
+
+def _parse_http_error_body(http_error, secret_value=None):
+    """Extract (error_status, safe_message) from a urllib HTTPError without leaking secrets."""
+    raw = ""
+    try:
+        raw = http_error.read().decode("utf-8", errors="replace")
+    except Exception:
+        raw = ""
+
+    error_status = ""
+    message = ""
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list) and parsed:
+                parsed = parsed[0]
+            if isinstance(parsed, dict):
+                err_obj = parsed.get("error") if isinstance(parsed.get("error"), dict) else parsed
+                error_status = str(err_obj.get("status") or err_obj.get("type") or "")
+                message = str(err_obj.get("message") or "")
+        except json.JSONDecodeError:
+            message = raw[:240]
+
+    if not message:
+        message = str(getattr(http_error, "reason", "") or f"HTTP {http_error.code}")
+
+    return _redact_secret_text(error_status, secret_value)[:60], _redact_secret_text(message, secret_value)[:260]
 
 
 class FlightSearchError(Exception):
@@ -150,14 +208,14 @@ def detect_llm_engine(timeout=1.5):
             "reason": "",
         }
 
-    # Optional free cloud LLM: Google AI Studio (Gemini free tier)
+    # Optional free cloud LLM: Google AI Studio (Gemini native REST API)
     if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
         return {
             "available": True,
             "provider": "gemini",
             "provider_label": "Google Gemini (Cloud)",
-            "model": os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"),
-            "base_url": GEMINI_OPENAI_CHAT_URL,
+            "model": os.environ.get("GEMINI_MODEL", GEMINI_DEFAULT_MODEL).strip() or GEMINI_DEFAULT_MODEL,
+            "base_url": GEMINI_API_BASE_URL,
             "reason": "",
         }
 
@@ -422,29 +480,311 @@ def chat_with_ollama(messages, tools=None, model=None, timeout=45, think=False):
     return result.get("message", {})
 
 
-def chat_with_openai_compatible(messages, tools=None, model=None, provider="gemini", base_url=None, timeout=45):
-    """Call an OpenAI-compatible chat/completions endpoint (Gemini free tier, Groq, etc.) using stdlib urllib."""
+def _to_gemini_schema(schema):
+    """Convert standard OpenAI/JSON-schema parameter definitions to Gemini REST schema format."""
+    if not isinstance(schema, dict):
+        return schema
+    out = {}
+    for key, val in schema.items():
+        if key == "type" and isinstance(val, str):
+            out["type"] = val.upper()
+        elif key == "properties" and isinstance(val, dict):
+            out["properties"] = {k: _to_gemini_schema(v) for k, v in val.items()}
+        elif key == "items" and isinstance(val, dict):
+            out["items"] = _to_gemini_schema(val)
+        elif key in ("description", "enum", "required"):
+            out[key] = val
+    return out
+
+
+def list_gemini_flash_models(api_key, base_url=None, timeout=10):
+    """Query Google Gemini /v1beta/models using x-goog-api-key to discover active Flash chat models."""
+    endpoint_base = (base_url or GEMINI_API_BASE_URL).rstrip("/")
+    cache_key = endpoint_base
+    if cache_key in _GEMINI_DISCOVERED_MODELS_CACHE:
+        return list(_GEMINI_DISCOVERED_MODELS_CACHE[cache_key])
+
+    req = urllib.request.Request(
+        f"{endpoint_base}/models",
+        headers={
+            "x-goog-api-key": api_key,
+            "Accept": "application/json",
+            "User-Agent": "FlightWise-AI/1.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return []
+
+    excluded_tokens = (
+        "tts", "audio", "image", "live", "embedding", "computer-use",
+        "robotics", "veo", "imagen", "1.0", "1.5", "2.0", "vision",
+    )
+    candidates = []
+    for item in payload.get("models") or []:
+        if not isinstance(item, dict):
+            continue
+        methods = item.get("supportedGenerationMethods") or []
+        if "generateContent" not in methods:
+            continue
+        raw_name = str(item.get("name") or "")
+        short_name = raw_name.removeprefix("models/").strip()
+        lower = short_name.lower()
+        if "flash" not in lower:
+            continue
+        if any(tok in lower for tok in excluded_tokens):
+            continue
+        candidates.append(short_name)
+
+    def _rank_model(name):
+        lower = name.lower()
+        if lower == "gemini-flash-latest":
+            return (0, lower)
+        if "flash-lite-latest" in lower:
+            return (1, lower)
+        is_preview = 1 if "preview" in lower or "exp" in lower else 0
+        # Prefer newer numeric major/minor versions (e.g., 3.x > 2.5)
+        ver_match = re.search(r"gemini-(\d+)(?:\.(\d+))?", lower)
+        major = int(ver_match.group(1)) if ver_match else 0
+        minor = int(ver_match.group(2) or 0) if ver_match else 0
+        is_lite = 1 if "lite" in lower else 0
+        return (2, is_preview, -major, -minor, is_lite, lower)
+
+    candidates.sort(key=_rank_model)
+    _GEMINI_DISCOVERED_MODELS_CACHE[cache_key] = list(candidates)
+    return candidates
+
+
+def chat_with_gemini(messages, tools=None, model=None, base_url=None, timeout=45):
+    """Call Google Gemini native REST API (:generateContent) with full function calling & thoughtSignature support."""
+    api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+    if not api_key:
+        raise LLMAPIError("gemini", model or GEMINI_DEFAULT_MODEL, safe_message="GEMINI_API_KEY is not configured.")
+
+    endpoint_base = (base_url or GEMINI_API_BASE_URL).rstrip("/")
+    if endpoint_base.endswith("/openai/chat/completions"):
+        endpoint_base = GEMINI_API_BASE_URL
+    preferred_model = (model or os.environ.get("GEMINI_MODEL", GEMINI_DEFAULT_MODEL) or GEMINI_DEFAULT_MODEL).strip()
+    preferred_model = preferred_model.removeprefix("models/")
+
+    # Separate system prompt and build native Gemini contents array
+    system_parts = []
+    contents = []
+
+    def _append_content(role, parts):
+        if not parts:
+            return
+        if contents and contents[-1]["role"] == role:
+            contents[-1]["parts"].extend(parts)
+        else:
+            contents.append({"role": role, "parts": list(parts)})
+
+    for msg in messages:
+        role = msg.get("role")
+        if role == "system":
+            text = str(msg.get("content") or "").strip()
+            if text:
+                system_parts.append({"text": text})
+        elif role == "user":
+            text = str(msg.get("content") or "").strip()
+            if text:
+                _append_content("user", [{"text": text}])
+        elif role == "assistant":
+            # Preserve exact native Gemini parts (including thoughtSignature) when available
+            raw_parts = msg.get("_gemini_parts")
+            if isinstance(raw_parts, list) and raw_parts:
+                _append_content("model", raw_parts)
+                continue
+            parts = []
+            text = str(msg.get("content") or "").strip()
+            if text:
+                parts.append({"text": text})
+            for tc in msg.get("tool_calls") or []:
+                fn = tc.get("function") if isinstance(tc, dict) else {}
+                raw_args = (fn or {}).get("arguments") or {}
+                if isinstance(raw_args, str):
+                    try:
+                        raw_args = json.loads(raw_args)
+                    except json.JSONDecodeError:
+                        raw_args = {}
+                if not isinstance(raw_args, dict):
+                    raw_args = {}
+                fc_part = {"functionCall": {"name": (fn or {}).get("name", ""), "args": raw_args}}
+                sig = (tc.get("extra_content") or {}).get("google", {}).get("thought_signature") if isinstance(tc, dict) else None
+                if sig:
+                    fc_part["thoughtSignature"] = sig
+                parts.append(fc_part)
+            _append_content("model", parts)
+        elif role == "tool":
+            tool_name = str(msg.get("name") or "tool")
+            raw_content = msg.get("content", "")
+            parsed_resp = None
+            if isinstance(raw_content, dict):
+                parsed_resp = raw_content
+            else:
+                try:
+                    loaded = json.loads(str(raw_content))
+                    parsed_resp = loaded if isinstance(loaded, dict) else {"result": loaded}
+                except (json.JSONDecodeError, TypeError):
+                    parsed_resp = {"result": str(raw_content)}
+            _append_content(
+                "user",
+                [{
+                    "functionResponse": {
+                        "name": tool_name,
+                        "response": parsed_resp,
+                    }
+                }],
+            )
+
+    payload = {
+        "contents": contents,
+        "generationConfig": {"temperature": 0.2},
+    }
+    if system_parts:
+        payload["systemInstruction"] = {"parts": system_parts}
+
+    if tools:
+        declarations = []
+        for tool in tools:
+            fn = tool.get("function") if isinstance(tool, dict) else None
+            if not isinstance(fn, dict):
+                continue
+            decl = {
+                "name": fn.get("name", ""),
+                "description": fn.get("description", ""),
+            }
+            if fn.get("parameters"):
+                decl["parameters"] = _to_gemini_schema(fn["parameters"])
+            declarations.append(decl)
+        if declarations:
+            payload["tools"] = [{"functionDeclarations": declarations}]
+
+    def _invoke(target_model):
+        url = f"{endpoint_base}/models/{target_model}:generateContent"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "x-goog-api-key": api_key,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": "FlightWise-AI/1.0",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    tried_models = []
+    candidate_queue = [preferred_model]
+    for fallback_m in ("gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite"):
+        if fallback_m not in candidate_queue:
+            candidate_queue.append(fallback_m)
+
+    discovered_checked = False
+    last_err = None
+    result = None
+    active_model = preferred_model
+
+    while candidate_queue:
+        cand = candidate_queue.pop(0)
+        if cand in tried_models:
+            continue
+        tried_models.append(cand)
+        try:
+            result = _invoke(cand)
+            active_model = cand
+            break
+        except urllib.error.HTTPError as err:
+            err_status, safe_msg = _parse_http_error_body(err, secret_value=api_key)
+            last_err = LLMAPIError("gemini", cand, status_code=err.code, error_status=err_status, safe_message=safe_msg)
+            # On 401/403 API key errors, stop immediately (retrying other models won't fix a bad key)
+            if err.code == 401 or (err.code == 403 and "api key" in safe_msg.lower()):
+                raise last_err from err
+            # On 404 (deprecated/unknown model) or 429 (per-model quota), try discovered active models
+            if err.code in (404, 429) and not discovered_checked:
+                discovered_checked = True
+                for disc in list_gemini_flash_models(api_key, base_url=endpoint_base, timeout=min(10, timeout)):
+                    if disc not in tried_models and disc not in candidate_queue:
+                        candidate_queue.append(disc)
+                continue
+            if err.code in (404, 429) and candidate_queue:
+                continue
+            raise last_err from err
+        except (urllib.error.URLError, TimeoutError, socket.timeout) as err:
+            safe_msg = _redact_secret_text(str(err), secret_value=api_key)[:220]
+            raise LLMAPIError("gemini", cand, status_code=None, error_status="NETWORK_ERROR", safe_message=safe_msg) from err
+
+    if result is None:
+        raise last_err or LLMAPIError("gemini", preferred_model, safe_message="No Gemini model responded.")
+
+    candidates = result.get("candidates") or []
+    if not candidates:
+        block_reason = str((result.get("promptFeedback") or {}).get("blockReason") or "")
+        if block_reason:
+            raise LLMAPIError("gemini", active_model, error_status=block_reason, safe_message="Response blocked by safety filter.")
+        return {"role": "assistant", "content": "", "_model_used": active_model}
+
+    content_obj = candidates[0].get("content") or {}
+    raw_parts = content_obj.get("parts") or []
+
+    text_chunks = []
+    tool_calls = []
+    for idx, part in enumerate(raw_parts):
+        if not isinstance(part, dict):
+            continue
+        # Skip internal thought text parts when assembling user-visible content
+        if part.get("thought") is True:
+            continue
+        if part.get("text"):
+            text_chunks.append(str(part["text"]))
+        if isinstance(part.get("functionCall"), dict):
+            fc = part["functionCall"]
+            tc_entry = {
+                "id": f"gemini_call_{idx}_{fc.get('name', 'tool')}",
+                "type": "function",
+                "function": {
+                    "name": fc.get("name", ""),
+                    "arguments": fc.get("args") or {},
+                },
+            }
+            if part.get("thoughtSignature"):
+                tc_entry["extra_content"] = {"google": {"thought_signature": part["thoughtSignature"]}}
+            tool_calls.append(tc_entry)
+
+    msg_out = {
+        "role": "assistant",
+        "content": "\n".join(text_chunks).strip(),
+        "_gemini_parts": raw_parts,
+        "_model_used": active_model,
+    }
+    if tool_calls:
+        msg_out["tool_calls"] = tool_calls
+    return msg_out
+
+
+def chat_with_openai_compatible(messages, tools=None, model=None, provider="groq", base_url=None, timeout=45):
+    """Call an OpenAI-compatible chat/completions endpoint (Groq, custom, or Gemini fallback) using stdlib urllib."""
     api_key = None
     endpoint = base_url
 
     if provider == "gemini":
-        api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-        endpoint = endpoint or GEMINI_OPENAI_CHAT_URL
-        model = model or os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-    elif provider == "groq":
-        api_key = os.environ.get("GROQ_API_KEY")
+        return chat_with_gemini(messages=messages, tools=tools, model=model, base_url=base_url, timeout=timeout)
+    if provider == "groq":
+        api_key = (os.environ.get("GROQ_API_KEY") or "").strip()
         endpoint = endpoint or GROQ_OPENAI_CHAT_URL
         model = model or os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")
     else:
-        api_key = os.environ.get("LLM_API_KEY")
+        api_key = (os.environ.get("LLM_API_KEY") or "").strip()
         endpoint = endpoint or os.environ.get("LLM_BASE_URL", "")
         if endpoint and not endpoint.endswith("/chat/completions"):
             endpoint = endpoint.rstrip("/") + "/chat/completions"
 
     if not api_key or not endpoint:
-        raise ValueError("Cloud LLM credentials or endpoint not configured.")
+        raise LLMAPIError(provider, model or "unknown", safe_message="Cloud LLM credentials or endpoint not configured.")
 
-    # Normalize message format for OpenAI-compatible tool-calling endpoints (Gemini, Groq, etc.)
     norm_messages = []
     for msg in messages:
         role = msg.get("role")
@@ -463,14 +803,17 @@ def chat_with_openai_compatible(messages, tools=None, model=None, provider="gemi
                 fn = tc.get("function") or {}
                 raw_args = fn.get("arguments", {})
                 args_str = raw_args if isinstance(raw_args, str) else json.dumps(raw_args)
-                formatted_tcs.append({
+                tc_obj = {
                     "id": tc.get("id") or f"call_{fn.get('name', 'tool')}_{idx}",
                     "type": "function",
                     "function": {
                         "name": fn.get("name", ""),
                         "arguments": args_str,
                     },
-                })
+                }
+                if isinstance(tc, dict) and tc.get("extra_content"):
+                    tc_obj["extra_content"] = tc["extra_content"]
+                formatted_tcs.append(tc_obj)
             asst_msg = {
                 "role": "assistant",
                 "tool_calls": formatted_tcs,
@@ -493,30 +836,26 @@ def chat_with_openai_compatible(messages, tools=None, model=None, provider="gemi
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
 
-    def _send(req_payload):
-        req = urllib.request.Request(
-            endpoint,
-            data=json.dumps(req_payload).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                "User-Agent": "FlightWise-AI/1.0",
-            },
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+    req = urllib.request.Request(
+        endpoint,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "FlightWise-AI/1.0",
+        },
+    )
 
     try:
-        result = _send(payload)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            result = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as err:
-        # If default gemini-2.5-flash is unavailable on an account/region, try gemini-2.0-flash once
-        if provider == "gemini" and err.code == 404 and model == "gemini-2.5-flash":
-            fallback_payload = dict(payload)
-            fallback_payload["model"] = "gemini-2.0-flash"
-            result = _send(fallback_payload)
-        else:
-            raise
+        err_status, safe_msg = _parse_http_error_body(err, secret_value=api_key)
+        raise LLMAPIError(provider, model, status_code=err.code, error_status=err_status, safe_message=safe_msg) from err
+    except (urllib.error.URLError, TimeoutError, socket.timeout) as err:
+        safe_msg = _redact_secret_text(str(err), secret_value=api_key)[:220]
+        raise LLMAPIError(provider, model, status_code=None, error_status="NETWORK_ERROR", safe_message=safe_msg) from err
 
     choices = result.get("choices") or []
     if not choices:
