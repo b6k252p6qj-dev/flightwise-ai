@@ -150,7 +150,7 @@ def detect_llm_engine(timeout=1.5):
         }
 
     # Optional free cloud LLM: Google AI Studio (Gemini free tier)
-    if os.environ.get("GEMINI_API_KEY"):
+    if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
         return {
             "available": True,
             "provider": "gemini",
@@ -408,7 +408,7 @@ def chat_with_openai_compatible(messages, tools=None, model=None, provider="gemi
     endpoint = base_url
 
     if provider == "gemini":
-        api_key = os.environ.get("GEMINI_API_KEY")
+        api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         endpoint = endpoint or GEMINI_OPENAI_CHAT_URL
         model = model or os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
     elif provider == "groq":
@@ -473,18 +473,30 @@ def chat_with_openai_compatible(messages, tools=None, model=None, provider="gemi
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
 
-    request = urllib.request.Request(
-        endpoint,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
-    )
+    def _send(req_payload):
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(req_payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": "FlightWise-AI/1.0",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
 
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        result = json.loads(response.read().decode("utf-8"))
+    try:
+        result = _send(payload)
+    except urllib.error.HTTPError as err:
+        # If default gemini-2.5-flash is unavailable on an account/region, try gemini-2.0-flash once
+        if provider == "gemini" and err.code == 404 and model == "gemini-2.5-flash":
+            fallback_payload = dict(payload)
+            fallback_payload["model"] = "gemini-2.0-flash"
+            result = _send(fallback_payload)
+        else:
+            raise
 
     choices = result.get("choices") or []
     if not choices:

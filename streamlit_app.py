@@ -44,6 +44,7 @@ def sync_streamlit_secrets():
     allowed_keys = (
         "DRCT_API_KEY",
         "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
         "GEMINI_MODEL",
         "GROQ_API_KEY",
         "GROQ_MODEL",
@@ -55,11 +56,16 @@ def sync_streamlit_secrets():
     )
     try:
         secrets_obj = st.secrets
-        for key in allowed_keys:
-            if key not in os.environ and key in secrets_obj:
-                val = str(secrets_obj[key]).strip()
-                if val:
-                    os.environ[key] = val
+        sources = [secrets_obj]
+        for section in ("secrets", "env", "general"):
+            if section in secrets_obj and hasattr(secrets_obj[section], "__contains__"):
+                sources.append(secrets_obj[section])
+        for src in sources:
+            for key in allowed_keys:
+                if key not in os.environ and key in src:
+                    val = str(src[key]).strip()
+                    if val:
+                        os.environ[key] = val
     except Exception:
         # Local runs without .streamlit/secrets.toml use .env cleanly
         pass
@@ -911,8 +917,14 @@ def init_session_state():
     if "travel_state" not in st.session_state:
         st.session_state["travel_state"] = TravelState()
 
-    if "engine_status" not in st.session_state:
-        st.session_state["engine_status"] = agent.detect_llm_engine(timeout=1.5)
+    has_cloud_llm_key = any(
+        os.environ.get(k) for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GROQ_API_KEY", "LLM_API_KEY")
+    )
+    if (
+        "engine_status" not in st.session_state
+        or (not st.session_state["engine_status"].get("available") and has_cloud_llm_key)
+    ):
+        st.session_state["engine_status"] = agent.detect_llm_engine(timeout=2.0)
 
     if "messages" not in st.session_state:
         st.session_state["messages"] = []
@@ -973,12 +985,51 @@ if st.session_state.get("pending_prompt"):
 # SHARED RENDER HELPERS
 # =============================================================================
 
+def clean_html_block(markup: str) -> str:
+    """Strip leading indentation and empty lines so CommonMark never splits HTML blocks or renders literal </div>."""
+    return "\n".join(line.strip() for line in markup.splitlines() if line.strip())
+
+
 def format_safe_markdown(text: str) -> str:
-    escaped = html.escape(text)
+    escaped = html.escape(str(text or ""))
     escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
     escaped = re.sub(r"\*(.+?)\*", r"<em>\1</em>", escaped)
     escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
     return escaped.replace("\n", "<br>")
+
+
+def build_chat_message_html(msg: Dict[str, Any]) -> str:
+    """Build clean, blank-line-free HTML for a single chat bubble (never leaves dangling </div> in Markdown)."""
+    is_user = msg.get("role") == "user"
+    role_cls = "is-user" if is_user else "is-assistant"
+    avatar_icon = icon("user") if is_user else icon("sparkles")
+    formatted_body = format_safe_markdown(msg.get("content", ""))
+
+    meta_html = ""
+    if not is_user and msg.get("mode_label"):
+        trace = msg.get("tool_trace") or []
+        trace_chip = (
+            f'<span class="fw-meta-chip">{icon("wrench")} {len(trace)} tool call{"s" if len(trace) != 1 else ""}</span>'
+            if trace
+            else ""
+        )
+        meta_html = (
+            f'<div class="fw-bubble-meta">'
+            f'<span class="fw-meta-chip">{icon("cpu")} {html.escape(str(msg["mode_label"]))}</span>'
+            f"{trace_chip}"
+            f"</div>"
+        )
+
+    parts = [
+        f'<div class="fw-msg {role_cls}">',
+        f'<div class="fw-avatar {role_cls}">{avatar_icon}</div>',
+        '<div class="fw-bubble">',
+        f'<div>{formatted_body}</div>',
+    ]
+    if meta_html:
+        parts.append(meta_html)
+    parts.extend(["</div>", "</div>"])
+    return "".join(parts)
 
 
 def render_error_banner(error_info: Dict[str, str]):
@@ -999,13 +1050,15 @@ def render_error_banner(error_info: Dict[str, str]):
     hint_text = html.escape(hints.get(category, "Check your request details and try again."))
 
     st.markdown(
-        f"""
-        <div class="fw-error-banner" role="alert">
-            <div class="fw-error-title">{icon("alert")} <span>Flight Search Tool Error</span></div>
-            <div style="font-size: 13.5px; margin-bottom: 4px;">{message}</div>
-            <div style="font-size: 12.5px; color: #991B1B;"><strong>Next step:</strong> {hint_text}</div>
-        </div>
-        """,
+        clean_html_block(
+            f"""
+            <div class="fw-error-banner" role="alert">
+                <div class="fw-error-title">{icon("alert")} <span>Flight Search Tool Error</span></div>
+                <div style="font-size: 13.5px; margin-bottom: 4px;">{message}</div>
+                <div style="font-size: 12.5px; color: #991B1B;"><strong>Next step:</strong> {hint_text}</div>
+            </div>
+            """
+        ),
         unsafe_allow_html=True,
     )
     if details:
@@ -1017,38 +1070,8 @@ def render_conversation_thread(messages: List[Dict[str, Any]], container_height:
     chat_box = st.container(height=container_height, border=True)
     with chat_box:
         for msg in messages:
-            is_user = msg["role"] == "user"
-            role_cls = "is-user" if is_user else "is-assistant"
-            avatar_icon = icon("user") if is_user else icon("sparkles")
-            formatted_body = format_safe_markdown(msg["content"])
-
-            meta_html = ""
-            if not is_user and msg.get("mode_label"):
-                trace = msg.get("tool_trace") or []
-                trace_chip = (
-                    f'<span class="fw-meta-chip">{icon("wrench")} {len(trace)} tool call{"s" if len(trace) != 1 else ""}</span>'
-                    if trace
-                    else ""
-                )
-                meta_html = (
-                    f'<div class="fw-bubble-meta">'
-                    f'<span class="fw-meta-chip">{icon("cpu")} {html.escape(msg["mode_label"])}</span>'
-                    f"{trace_chip}"
-                    f"</div>"
-                )
-
-            st.markdown(
-                f"""
-                <div class="fw-msg {role_cls}">
-                    <div class="fw-avatar {role_cls}">{avatar_icon}</div>
-                    <div class="fw-bubble">
-                        <div>{formatted_body}</div>
-                        {meta_html}
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+            is_user = msg.get("role") == "user"
+            st.markdown(build_chat_message_html(msg), unsafe_allow_html=True)
 
             if not is_user and msg.get("tool_trace"):
                 with st.expander(f"Agent tool execution trace ({len(msg['tool_trace'])} step(s))", expanded=False):
@@ -1118,44 +1141,46 @@ def render_flight_card(offer: Dict[str, Any]):
     reason_text = html.escape(str(offer.get("recommendation_reason") or ""))
 
     st.markdown(
-        f"""
-        <div class="fw-flight-card {top_cls}">
-            <div class="fw-badge-row">{badges_html}</div>
-            <div class="fw-card-main">
-                <div>
-                    <div class="fw-airline-line">
-                        {airline_name}
-                        {f'<span class="fw-airline-sub"> · {meta_parts}</span>' if meta_parts else ''}
+        clean_html_block(
+            f"""
+            <div class="fw-flight-card {top_cls}">
+                <div class="fw-badge-row">{badges_html}</div>
+                <div class="fw-card-main">
+                    <div>
+                        <div class="fw-airline-line">
+                            {airline_name}
+                            {f'<span class="fw-airline-sub"> · {meta_parts}</span>' if meta_parts else ''}
+                        </div>
+                        <div class="fw-timeline">
+                            <div class="fw-time-block">
+                                <div class="fw-time">{dep_time}</div>
+                                <div class="fw-code">{orig_code}</div>
+                                <div class="fw-date-small">{dep_date}</div>
+                            </div>
+                            <div class="fw-leg-line">
+                                <div class="fw-leg-duration">{icon("clock")} {dur_str}</div>
+                                <div class="fw-leg-bar"></div>
+                                <div class="fw-leg-stops">{stops_label_esc}</div>
+                            </div>
+                            <div class="fw-time-block">
+                                <div class="fw-time">{arr_time}</div>
+                                <div class="fw-code">{dest_code}</div>
+                                <div class="fw-date-small">{arr_date}</div>
+                            </div>
+                        </div>
                     </div>
-                    <div class="fw-timeline">
-                        <div class="fw-time-block">
-                            <div class="fw-time">{dep_time}</div>
-                            <div class="fw-code">{orig_code}</div>
-                            <div class="fw-date-small">{dep_date}</div>
-                        </div>
-                        <div class="fw-leg-line">
-                            <div class="fw-leg-duration">{icon("clock")} {dur_str}</div>
-                            <div class="fw-leg-bar"></div>
-                            <div class="fw-leg-stops">{stops_label_esc}</div>
-                        </div>
-                        <div class="fw-time-block">
-                            <div class="fw-time">{arr_time}</div>
-                            <div class="fw-code">{dest_code}</div>
-                            <div class="fw-date-small">{arr_date}</div>
-                        </div>
+                    <div class="fw-price-col">
+                        <div class="fw-price">{price_str}</div>
+                        <div class="fw-price-sub">{price_sub}</div>
                     </div>
                 </div>
-                <div class="fw-price-col">
-                    <div class="fw-price">{price_str}</div>
-                    <div class="fw-price-sub">{price_sub}</div>
+                <div class="fw-bag-row">{bag_chips}</div>
+                <div class="fw-reason-box">
+                    <span class="fw-reason-label">Why FlightWise recommends this: </span>{reason_text}
                 </div>
             </div>
-            <div class="fw-bag-row">{bag_chips}</div>
-            <div class="fw-reason-box">
-                <span class="fw-reason-label">Why FlightWise recommends this: </span>{reason_text}
-            </div>
-        </div>
-        """,
+            """
+        ),
         unsafe_allow_html=True,
     )
 
@@ -1222,26 +1247,28 @@ def render_comparison_view(ranked_offers: List[Dict[str, Any]]):
                     )
                 )
                 st.markdown(
-                    f"""
-                    <div class="fw-comp-card {is_top_cls}">
-                        <div class="fw-badge-row" style="margin-bottom: 8px;">
-                            <span class="fw-rank-pill">Option #{offer['rank']}</span>
-                            {f'<span class="fw-badge is-accent">{html.escape(offer["badges"][0])}</span>' if offer.get("badges") else ''}
+                    clean_html_block(
+                        f"""
+                        <div class="fw-comp-card {is_top_cls}">
+                            <div class="fw-badge-row" style="margin-bottom: 8px;">
+                                <span class="fw-rank-pill">Option #{offer['rank']}</span>
+                                {f'<span class="fw-badge is-accent">{html.escape(offer["badges"][0])}</span>' if offer.get("badges") else ''}
+                            </div>
+                            <div style="font-family:Poppins,sans-serif;font-weight:700;color:#1E3A8A;font-size:15px;">
+                                {html.escape(offer['airline'])}
+                            </div>
+                            <div style="font-family:Poppins,sans-serif;font-weight:700;color:#0F172A;font-size:22px;margin:4px 0 10px 0;">
+                                {html.escape(format_price(offer['price'], offer['currency']))}
+                            </div>
+                            <div class="fw-comp-metric"><span>Duration</span><strong>{html.escape(format_duration(offer['duration_seconds']))}</strong></div>
+                            <div class="fw-comp-metric"><span>Departure</span><strong>{html.escape(offer['departure_time'])} ({html.escape(offer['departure_date'])})</strong></div>
+                            <div class="fw-comp-metric"><span>Arrival</span><strong>{html.escape(offer['arrival_time'])} ({html.escape(offer['arrival_date'])})</strong></div>
+                            <div class="fw-comp-metric"><span>Stops / Layover</span><strong>{html.escape(layover_txt)}</strong></div>
+                            <div class="fw-comp-metric"><span>Baggage</span><strong>{html.escape(bag_txt)}</strong></div>
+                            <div class="fw-comp-metric"><span>Budget Fit</span><strong>{html.escape(budget_txt)}</strong></div>
                         </div>
-                        <div style="font-family:Poppins,sans-serif;font-weight:700;color:#1E3A8A;font-size:15px;">
-                            {html.escape(offer['airline'])}
-                        </div>
-                        <div style="font-family:Poppins,sans-serif;font-weight:700;color:#0F172A;font-size:22px;margin:4px 0 10px 0;">
-                            {html.escape(format_price(offer['price'], offer['currency']))}
-                        </div>
-                        <div class="fw-comp-metric"><span>Duration</span><strong>{html.escape(format_duration(offer['duration_seconds']))}</strong></div>
-                        <div class="fw-comp-metric"><span>Departure</span><strong>{html.escape(offer['departure_time'])} ({html.escape(offer['departure_date'])})</strong></div>
-                        <div class="fw-comp-metric"><span>Arrival</span><strong>{html.escape(offer['arrival_time'])} ({html.escape(offer['arrival_date'])})</strong></div>
-                        <div class="fw-comp-metric"><span>Stops / Layover</span><strong>{html.escape(layover_txt)}</strong></div>
-                        <div class="fw-comp-metric"><span>Baggage</span><strong>{html.escape(bag_txt)}</strong></div>
-                        <div class="fw-comp-metric"><span>Budget Fit</span><strong>{html.escape(budget_txt)}</strong></div>
-                    </div>
-                    """,
+                        """
+                    ),
                     unsafe_allow_html=True,
                 )
 
@@ -1284,13 +1311,17 @@ def render_comparison_view(ranked_offers: List[Dict[str, Any]]):
 state: TravelState = st.session_state["travel_state"]
 engine_status = st.session_state["engine_status"]
 llm_ready = bool(engine_status.get("available") and engine_status.get("model"))
-engine_badge_class = "" if llm_ready else "is-fallback"
+last_assistant_msgs = [m for m in st.session_state["messages"] if m.get("role") == "assistant"]
+last_used_fallback = bool(last_assistant_msgs and last_assistant_msgs[-1].get("mode_used") == "fallback")
+active_llm = llm_ready and not last_used_fallback
+engine_badge_class = "" if active_llm else "is-fallback"
 provider_label = html.escape(str(engine_status.get("provider_label") or "AI"))
-engine_badge_text = (
-    f"Autonomous Agent: {html.escape(str(engine_status.get('model')))} ({provider_label})"
-    if llm_ready
-    else "Rule-Based Fallback (Live DRCT Search)"
-)
+if active_llm:
+    engine_badge_text = f"Autonomous Agent: {html.escape(str(engine_status.get('model')))} ({provider_label})"
+elif llm_ready and state.last_llm_error:
+    engine_badge_text = f"Rule-Based Fallback ({html.escape(state.last_llm_error)})"
+else:
+    engine_badge_text = "Rule-Based Fallback (Live DRCT Search)"
 
 has_messages = bool(st.session_state["messages"])
 has_offers = bool(state.offers)
@@ -1300,47 +1331,49 @@ step2_cls = "is-done" if has_offers else ("is-active" if has_messages else "")
 step3_cls = "is-active" if has_offers else ""
 
 st.markdown(
-    f"""
-    <div class="fw-topbar">
-        <div class="fw-topbar-row">
-            <div class="fw-brand">
-                <div class="fw-brand-mark">{icon("plane")}</div>
-                <div>
-                    <h1>FlightWise AI</h1>
-                    <p>Autonomous tool-using AI travel agent powered by real DRCT flight offers.</p>
+    clean_html_block(
+        f"""
+        <div class="fw-topbar">
+            <div class="fw-topbar-row">
+                <div class="fw-brand">
+                    <div class="fw-brand-mark">{icon("plane")}</div>
+                    <div>
+                        <h1>FlightWise AI</h1>
+                        <p>Autonomous tool-using AI travel agent powered by real DRCT flight offers.</p>
+                    </div>
+                </div>
+                <div class="fw-status-pill {engine_badge_class}" title="Active agent reasoning engine">
+                    <span class="fw-status-dot"></span>
+                    {icon("cpu")}
+                    <span>{engine_badge_text}</span>
                 </div>
             </div>
-            <div class="fw-status-pill {engine_badge_class}" title="Active agent reasoning engine">
-                <span class="fw-status-dot"></span>
-                {icon("cpu")}
-                <span>{engine_badge_text}</span>
+            <div class="fw-funnel" aria-label="Agent workflow progress">
+                <div class="fw-step {step1_cls}">
+                    <span class="fw-step-num">1</span>
+                    <div>
+                        <div class="fw-step-title">Ask Naturally</div>
+                        <div class="fw-step-sub">Tell the agent your route, dates &amp; priorities</div>
+                    </div>
+                </div>
+                <div class="fw-step {step2_cls}">
+                    <span class="fw-step-num">2</span>
+                    <div>
+                        <div class="fw-step-title">Agent Calls Tools</div>
+                        <div class="fw-step-sub">Airport lookup, DRCT search &amp; ranking</div>
+                    </div>
+                </div>
+                <div class="fw-step {step3_cls}">
+                    <span class="fw-step-num">3</span>
+                    <div>
+                        <div class="fw-step-title">Compare &amp; Follow Up</div>
+                        <div class="fw-step-sub">Grounded picks, trade-offs &amp; Q&amp;A</div>
+                    </div>
+                </div>
             </div>
         </div>
-        <div class="fw-funnel" aria-label="Agent workflow progress">
-            <div class="fw-step {step1_cls}">
-                <span class="fw-step-num">1</span>
-                <div>
-                    <div class="fw-step-title">Ask Naturally</div>
-                    <div class="fw-step-sub">Tell the agent your route, dates &amp; priorities</div>
-                </div>
-            </div>
-            <div class="fw-step {step2_cls}">
-                <span class="fw-step-num">2</span>
-                <div>
-                    <div class="fw-step-title">Agent Calls Tools</div>
-                    <div class="fw-step-sub">Airport lookup, DRCT search &amp; ranking</div>
-                </div>
-            </div>
-            <div class="fw-step {step3_cls}">
-                <span class="fw-step-num">3</span>
-                <div>
-                    <div class="fw-step-title">Compare &amp; Follow Up</div>
-                    <div class="fw-step-sub">Grounded picks, trade-offs &amp; Q&amp;A</div>
-                </div>
-            </div>
-        </div>
-    </div>
-    """,
+        """
+    ),
     unsafe_allow_html=True,
 )
 
@@ -1514,30 +1547,32 @@ else:
             budget_sub = "Mention a budget in chat"
 
         st.markdown(
-            f"""
-            <div class="fw-kpi-grid">
-                <div class="fw-kpi">
-                    <div class="fw-kpi-label">Route &amp; Date</div>
-                    <div class="fw-kpi-value">{html.escape(state.origin_code or '')} → {html.escape(state.destination_code or '')}</div>
-                    <div class="fw-kpi-sub">{html.escape(state.departure_date or '')}</div>
+            clean_html_block(
+                f"""
+                <div class="fw-kpi-grid">
+                    <div class="fw-kpi">
+                        <div class="fw-kpi-label">Route &amp; Date</div>
+                        <div class="fw-kpi-value">{html.escape(state.origin_code or '')} → {html.escape(state.destination_code or '')}</div>
+                        <div class="fw-kpi-sub">{html.escape(state.departure_date or '')}</div>
+                    </div>
+                    <div class="fw-kpi">
+                        <div class="fw-kpi-label">Lowest Fare</div>
+                        <div class="fw-kpi-value">{html.escape(min_price_str)}</div>
+                        <div class="fw-kpi-sub">{len(ranked)} matching offer(s)</div>
+                    </div>
+                    <div class="fw-kpi">
+                        <div class="fw-kpi-label">Fastest Journey</div>
+                        <div class="fw-kpi-value">{html.escape(fastest_str)}</div>
+                        <div class="fw-kpi-sub">Priority: {html.escape(PRIORITY_LABELS.get(state.priority, state.priority))}</div>
+                    </div>
+                    <div class="fw-kpi">
+                        <div class="fw-kpi-label">Budget Fit</div>
+                        <div class="fw-kpi-value">{html.escape(budget_kpi)}</div>
+                        <div class="fw-kpi-sub">{html.escape(budget_sub)}</div>
+                    </div>
                 </div>
-                <div class="fw-kpi">
-                    <div class="fw-kpi-label">Lowest Fare</div>
-                    <div class="fw-kpi-value">{html.escape(min_price_str)}</div>
-                    <div class="fw-kpi-sub">{len(ranked)} matching offer(s)</div>
-                </div>
-                <div class="fw-kpi">
-                    <div class="fw-kpi-label">Fastest Journey</div>
-                    <div class="fw-kpi-value">{html.escape(fastest_str)}</div>
-                    <div class="fw-kpi-sub">Priority: {html.escape(PRIORITY_LABELS.get(state.priority, state.priority))}</div>
-                </div>
-                <div class="fw-kpi">
-                    <div class="fw-kpi-label">Budget Fit</div>
-                    <div class="fw-kpi-value">{html.escape(budget_kpi)}</div>
-                    <div class="fw-kpi-sub">{html.escape(budget_sub)}</div>
-                </div>
-            </div>
-            """,
+                """
+            ),
             unsafe_allow_html=True,
         )
 

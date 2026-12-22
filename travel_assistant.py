@@ -104,6 +104,7 @@ class TravelState:
     rejected_count: int = 0
     budget_currency_mismatch: bool = False
     last_error: Optional[Dict[str, str]] = None
+    last_llm_error: Optional[str] = None
 
 
 @dataclass
@@ -559,6 +560,15 @@ def _parse_date_from_text(text: str, today: Optional[date] = None) -> Optional[s
         except ValueError:
             pass
 
+    dmy_match = re.search(r"\b(\d{1,2})[/-](\d{1,2})[/-](20\d{2})\b", text)
+    if dmy_match:
+        a, b, y = int(dmy_match.group(1)), int(dmy_match.group(2)), int(dmy_match.group(3))
+        for day_val, mon_val in ((a, b), (b, a)):
+            try:
+                return date(y, mon_val, day_val).isoformat()
+            except ValueError:
+                continue
+
     month_pattern = "|".join(MONTH_MAP.keys())
     m_first = re.search(
         rf"\b({month_pattern})\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s*(20\d{{2}}))?\b",
@@ -639,15 +649,62 @@ def _parse_budget_from_text(text: str) -> Tuple[Optional[float], Optional[str]]:
     return None, None
 
 
+_ROUTE_STOPWORDS = {
+    "the", "a", "an", "it", "this", "that", "these", "those", "my", "our", "your",
+    "flight", "flights", "option", "options", "cheapest", "fastest", "shortest",
+    "affordable", "recommended", "recommendation", "best", "top", "first", "second",
+    "third", "baggage", "checked", "carry", "luggage", "layover", "layovers", "stop",
+    "stops", "direct", "nonstop", "budget", "price", "fare", "taxes", "tax", "time",
+    "date", "airline", "airlines", "search", "results", "offer", "offers", "me", "one",
+    "switch", "change", "compare", "show", "tell", "explain", "check", "include",
+    "includes", "included", "have", "has", "does", "do", "is", "are", "be", "get",
+}
+
+
 def _clean_city_phrase(phrase: str) -> str:
     phrase = re.sub(
-        r"\b(on|for|under|below|with|budget|departing|leaving|in|around|next|tomorrow|today|flight|flights|cheap|cheapest|affordable|fastest|shortest|direct|nonstop|instead)\b.*$",
+        r"\b(on|for|under|below|with|without|budget|departing|leaving|in|around|next|tomorrow|today|"
+        r"flight|flights|cheap|cheapest|affordable|fastest|shortest|direct|nonstop|instead|"
+        r"include|includes|included|have|has|does|do|is|are|was|were|cost|costs|take|takes|offer|offers|please)\b.*$",
         "",
         phrase,
         flags=re.IGNORECASE,
     )
     phrase = re.sub(r"[,\.\?!€\$£0-9].*$", "", phrase).strip()
     return phrase.strip(" -")
+
+
+def _matches_exact_airport_or_city(
+    candidate: str,
+    airports_db: Dict[str, List[Dict[str, Any]]],
+) -> bool:
+    """Return True only if candidate is a real 3-letter IATA code, known alias, or exact city name."""
+    cand = str(candidate or "").strip()
+    if not cand or len(cand) < 2:
+        return False
+    lower = cand.lower()
+    if lower in _ROUTE_STOPWORDS:
+        return False
+    if len(cand) == 3 and cand.isalpha():
+        upper = cand.upper()
+        return any(
+            a["code"] == upper
+            for city_airports in airports_db.values()
+            for a in city_airports
+        )
+    normalized = core.normalize_city(cand)
+    if normalized in _ROUTE_STOPWORDS or len(normalized) < 3:
+        return False
+    if normalized in airports_db:
+        return True
+    # Allow accent-insensitive exact city match (e.g., "zurich" -> "zürich")
+    import unicodedata
+    def _strip_accents(s: str) -> str:
+        return "".join(
+            ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch)
+        )
+    norm_ascii = _strip_accents(normalized)
+    return any(_strip_accents(city_name) == norm_ascii for city_name in airports_db)
 
 
 def _extract_route_from_text(text: str, airports_db: Dict[str, List[Dict[str, Any]]]) -> Tuple[Optional[str], Optional[str]]:
@@ -657,30 +714,31 @@ def _extract_route_from_text(text: str, airports_db: Dict[str, List[Dict[str, An
     if m:
         cand_o = _clean_city_phrase(m.group(1))
         cand_d = _clean_city_phrase(m.group(2))
-        if cand_o:
+        if cand_o and cand_o.lower() not in _ROUTE_STOPWORDS:
             origin = cand_o
-        if cand_d:
+        if cand_d and cand_d.lower() not in _ROUTE_STOPWORDS:
             destination = cand_d
-        return origin, destination
+        if origin or destination:
+            return origin, destination
 
     m_arrow = re.search(
-        r"\b([A-Za-z\u0600-\u06FF][A-Za-z\u0600-\u06FF\s]{1,25}?)\s*(?:->|→|\bto\b)\s*([A-Za-z\u0600-\u06FF][A-Za-z\u0600-\u06FF\s]{1,25}?)(?=\s+(?:on|in|under|below|for|next|tomorrow|today|with|budget|\d)|[,\.\?!]|$)",
+        r"\b([A-Za-z\u0600-\u06FF][A-Za-z\u0600-\u06FF\s]{1,25}?)\s*(?:->|→|\bto\b)\s*([A-Za-z\u0600-\u06FF][A-Za-z\u0600-\u06FF\s]{1,25}?)(?=\s+(?:on|in|under|below|for|next|tomorrow|today|with|budget|is|are|does|do|include|\d)|[,\.\?!]|$)",
         text,
         flags=re.IGNORECASE,
     )
     if m_arrow:
         left = _clean_city_phrase(m_arrow.group(1))
         right = _clean_city_phrase(m_arrow.group(2))
-        for _ in range(2):
+        for _ in range(3):
             left = re.sub(
-                r"^(?:find|show|get|search|book|fly|flying|me|a|an|the|cheapest|fastest|affordable|flight|flights|best|direct|nonstop|between)\s+",
+                r"^(?:find|show|get|search|book|fly|flying|me|a|an|the|cheapest|fastest|affordable|flight|flights|best|direct|nonstop|between|recommended|does|which)\s+",
                 "",
                 left,
                 flags=re.IGNORECASE,
             ).strip()
-        if left and core.find_airports(left, airports_db):
+        if left and _matches_exact_airport_or_city(left, airports_db):
             origin = left
-        if right and core.find_airports(right, airports_db):
+        if right and _matches_exact_airport_or_city(right, airports_db):
             destination = right
         if origin or destination:
             return origin, destination
@@ -689,14 +747,15 @@ def _extract_route_from_text(text: str, airports_db: Dict[str, List[Dict[str, An
     if m_ar:
         return m_ar.group(1).strip(), m_ar.group(2).strip()
 
+    # Only treat single-city phrases as a destination change when explicitly framed as changing destination
     m_dest = re.search(
-        r"\b(?:to|destination|fly to|instead to|what about)\s+([A-Za-z\u0600-\u06FF][A-Za-z\u0600-\u06FF\s]{1,20}?)(?=\s+(?:on|under|instead|please)|[,\.\?!]|$)",
+        r"\b(?:fly to|flying to|change destination to|destination to|switch destination to|instead to|what about flying to|check flights to)\s+([A-Za-z\u0600-\u06FF][A-Za-z\u0600-\u06FF\s]{1,20}?)(?=\s+(?:on|under|instead|please)|[,\.\?!]|$)",
         text,
         flags=re.IGNORECASE,
     )
     if m_dest:
         cand = _clean_city_phrase(m_dest.group(1))
-        if cand and core.find_airports(cand, airports_db):
+        if cand and _matches_exact_airport_or_city(cand, airports_db):
             destination = cand
 
     return origin, destination
@@ -731,13 +790,14 @@ def _detect_followup_question(text: str, has_offers: bool) -> bool:
     lower = text.lower()
     followup_signals = [
         "baggage", "luggage", "bag", "checked", "carry-on", "carry on",
-        "layover", "connection", "transit", "stopover", "wait time",
-        "tax", "taxes", "base fare", "breakdown", "fare class", "cabin",
-        "flight number", "aircraft", "airline", "carrier",
-        "compare", "difference", "why", "explain", "recommend", "which one",
+        "layover", "connection", "transit", "stopover", "stop", "stops", "wait time",
+        "tax", "taxes", "base fare", "breakdown", "fare class", "cabin", "fare",
+        "flight number", "aircraft", "airline", "carrier", "duration", "direct", "nonstop",
+        "compare", "difference", "why", "explain", "recommend", "recommended", "which one",
         "option 1", "option 2", "option 3", "first one", "second one", "top pick",
-        "cheapest one", "fastest one", "shortest one", "how long", "when does",
-        "departure time", "arrival time", "within budget", "over budget",
+        "cheapest one", "fastest one", "shortest one", "how long", "when does", "what time",
+        "departure", "arrival", "within budget", "over budget", "budget", "details", "more about",
+        "does it", "is it", "does the", "should i",
     ]
     return any(sig in lower for sig in followup_signals)
 
@@ -799,20 +859,81 @@ def _fallback_recommendation_summary(state: TravelState, summary: Dict[str, Any]
     return "\n".join(lines)
 
 
+def _select_referenced_offer(user_message: str, ranked: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Identify which ranked offer the user is referring to (defaults to Option #1, the recommended flight)."""
+    lower = user_message.lower()
+    m_opt = re.search(r"\boption\s*#?(\d+)\b", lower)
+    if m_opt:
+        idx = int(m_opt.group(1))
+        for o in ranked:
+            if o.get("rank") == idx:
+                return o
+    if "second" in lower and len(ranked) >= 2:
+        return ranked[1]
+    if "third" in lower and len(ranked) >= 3:
+        return ranked[2]
+    if any(k in lower for k in ("fastest", "shortest", "quickest")):
+        return min(ranked, key=lambda o: (o["duration_seconds"], o["price"]))
+    if any(k in lower for k in ("cheapest", "lowest")):
+        return min(ranked, key=lambda o: (o["price"], o["duration_seconds"]))
+    return ranked[0]
+
+
 def _fallback_followup_answer(user_message: str, state: TravelState) -> str:
     ranked = state.ranked_offers
     if not ranked:
         return "There are no active flight results yet. Tell me your route and departure date to start a search."
 
     lower = user_message.lower()
-    top = ranked[0]
+    top = _select_referenced_offer(user_message, ranked)
 
     if any(k in lower for k in ("baggage", "luggage", "bag", "checked", "carry")):
+        ask_all = any(k in lower for k in ("which flights", "which options", "all flights", "all options", "compare"))
+        fnums = ", ".join(top.get("flight_numbers") or []) or "Flight"
+        fare_label = f" ({top['fare_name']})" if top.get("fare_name") else ""
+        offer_ref = (
+            f"**Option #{top['rank']} ({top['airline']}, {fnums})** for "
+            f"**{state.origin_code} -> {state.destination_code}** on **{state.departure_date}** "
+            f"({format_price(top['price'], top['currency'])}{fare_label})"
+        )
+
+        if not ask_all:
+            baggage_list = top.get("baggage") or []
+            if not baggage_list:
+                return (
+                    f"Baggage details are **not available** in the DRCT API response for your recommended flight, "
+                    f"{offer_ref}. Please check the airline's fare rules before booking."
+                )
+            if "checked" in lower:
+                if top.get("checked_bag_included"):
+                    return (
+                        f"**Yes.** Your recommended flight — {offer_ref} — includes checked baggage. "
+                        f"Returned baggage allowance: **{', '.join(baggage_list)}**."
+                    )
+                return (
+                    f"**No checked baggage** is listed in the DRCT API response for your recommended flight — {offer_ref}. "
+                    f"Returned baggage allowance: **{', '.join(baggage_list)}**."
+                )
+            if "carry" in lower:
+                if top.get("carry_on_included"):
+                    return (
+                        f"**Yes.** Your recommended flight — {offer_ref} — includes carry-on baggage. "
+                        f"Returned baggage allowance: **{', '.join(baggage_list)}**."
+                    )
+                return (
+                    f"**No carry-on baggage** is listed in the DRCT API response for your recommended flight — {offer_ref}. "
+                    f"Returned baggage allowance: **{', '.join(baggage_list)}**."
+                )
+            return (
+                f"For your recommended flight — {offer_ref} — the returned baggage allowance is: "
+                f"**{', '.join(baggage_list)}**."
+            )
+
         lines = [
             f"Baggage allowances returned for **{state.origin_code} -> {state.destination_code}** ({state.departure_date}):"
         ]
         for o in ranked[:5]:
-            bag_text = ", ".join(o["baggage"]) if o.get("baggage") else "Not specified by API"
+            bag_text = ", ".join(o["baggage"]) if o.get("baggage") else "Not available in API response"
             fare_text = f" ({o['fare_name']})" if o.get("fare_name") else ""
             lines.append(
                 f"- **Option #{o['rank']} — {o['airline']}** ({format_price(o['price'], o['currency'])}){fare_text}: {bag_text}"
@@ -998,15 +1119,21 @@ class FlightWiseAssistant:
         # Honest deterministic fallback when Ollama is offline or unavailable
         return self._run_rule_based_fallback(user_message, state)
 
+    def _resolve_code_or_none(self, query: Optional[str]) -> Optional[str]:
+        if not query:
+            return None
+        matches = tool_lookup_airports(query, self.airports_db)
+        return matches[0]["code"] if matches else None
+
     def _capture_passive_context(self, user_message: str, state: TravelState):
-        """Non-destructively remember explicit city/budget/date/priority clues from user text."""
+        """Non-destructively remember explicit city/budget/date/priority clues without clobbering active search memory."""
         origin, dest = _extract_route_from_text(user_message, self.airports_db)
         if origin and not state.origin_query:
             state.origin_query = origin
         if dest and not state.destination_query:
             state.destination_query = dest
         dep_date = _parse_date_from_text(user_message)
-        if dep_date:
+        if dep_date and not state.departure_date:
             state.departure_date = dep_date
         budget, curr = _parse_budget_from_text(user_message)
         if budget is not None:
@@ -1014,16 +1141,29 @@ class FlightWiseAssistant:
         if curr:
             state.budget_currency = curr
         priority, max_stops = _parse_priority_and_filters(user_message)
-        if priority in PRIORITY_LABELS:
+        if priority in PRIORITY_LABELS and not state.offers:
             state.priority = priority
-        if max_stops is not None:
+        if max_stops is not None and not state.offers:
             state.max_stops = max_stops
 
     # -------------------------------------------------------------------------
-    # NATIVE MULTI-STEP TOOL-CALLING AGENT LOOP (OLLAMA /api/chat)
+    # NATIVE MULTI-STEP TOOL-CALLING AGENT LOOP (OLLAMA / CLOUD LLM)
     # -------------------------------------------------------------------------
 
     def _build_system_prompt(self, state: TravelState) -> str:
+        top_offer_summary = None
+        if state.ranked_offers:
+            top = state.ranked_offers[0]
+            top_offer_summary = {
+                "option_rank": top.get("rank"),
+                "airline": top.get("airline"),
+                "flight_numbers": top.get("flight_numbers", []),
+                "price": format_price(top.get("price"), top.get("currency", "EUR")),
+                "duration": format_duration(top.get("duration_seconds")),
+                "stops": top.get("stops"),
+                "baggage": top.get("baggage", []),
+                "checked_bag_included": top.get("checked_bag_included"),
+            }
         memory = {
             "today": date.today().isoformat(),
             "known_origin": f"{state.origin_query or ''} ({state.origin_code or 'unresolved'})".strip(),
@@ -1037,6 +1177,7 @@ class FlightWiseAssistant:
                 if state.last_search_key else None
             ),
             "loaded_offer_count": len(state.offers),
+            "top_recommended_offer": top_offer_summary,
         }
         return (
             "You are FlightWise AI, an autonomous, tool-using travel assistant.\n"
@@ -1044,13 +1185,13 @@ class FlightWiseAssistant:
             f"Current session memory:\n{json.dumps(memory, indent=2)}\n\n"
             "AGENT WORKFLOW RULES:\n"
             "1. When the user wants flights for a city pair, call `lookup_airports` for each unresolved city first to obtain 3-letter IATA codes.\n"
-            "2. Never guess a missing origin, destination, or departure date. If any of those three is missing, ask a concise clarifying question.\n"
+            "2. Never guess a missing origin, destination, or departure date. HOWEVER, if `known_departure_date` is ALREADY set or `loaded_offer_count > 0`, NEVER ask the user for the departure date again.\n"
             "3. Once you have origin_code, destination_code, and a valid future YYYY-MM-DD departure_date, call `search_flights`.\n"
             "4. After `search_flights` succeeds, if the user specified a budget, priority (affordable/cheapest, fastest/shortest, direct/fewest_stops, balanced), or stop/airline preference, call `rank_and_compare_flights`.\n"
-            "5. For follow-up questions about already-loaded offers (baggage, layovers, taxes, flight numbers, comparing options), call `inspect_current_offers` — do NOT call `search_flights` again unless the route or date changed.\n"
+            "5. For follow-up questions about already-loaded offers (baggage, layovers, taxes, flight numbers, comparing options, or questions about the recommended flight), call `inspect_current_offers` — do NOT call `search_flights` again unless the route or date changed.\n"
             "6. If the user changes priority, budget, or stops on the loaded offers (e.g., 'show fastest instead' or 'under €580'), call `rank_and_compare_flights` — do NOT call `search_flights` again.\n"
             "7. If the user changes origin, destination, or departure date, call `lookup_airports` (if new city) and `search_flights` for the new trip.\n"
-            "8. CRITICAL GROUNDING: Cite ONLY real airlines, flight numbers, prices, currencies, durations, stops, layovers, and baggage returned by your tools. Never invent or guess flight details. If a tool returns an error or zero results, explain it clearly and honestly.\n"
+            "8. CRITICAL GROUNDING: Cite ONLY real airlines, flight numbers, prices, currencies, durations, stops, layovers, and baggage returned by your tools. If baggage or another field is not present in the tool output, state clearly that it is unavailable rather than guessing.\n"
             "9. Keep your final response clear, structured, helpful, and free of emojis. Always explain WHY your top recommendation suits the user's request and highlight key trade-offs (e.g., cheapest vs. fastest)."
         )
 
@@ -1083,8 +1224,9 @@ class FlightWiseAssistant:
         for step in range(1, MAX_AGENT_STEPS + 1):
             try:
                 response_msg = self._call_llm_chat(messages=messages, model=model)
-            except Exception:
-                # If LLM server disconnects/fails before completing, cleanly signal caller to use fallback
+            except Exception as exc:
+                # Record a safe, secret-free diagnostic reason and fall back honestly
+                state.last_llm_error = f"{self.llm_provider} LLM unavailable ({type(exc).__name__})"
                 return None
 
             if not isinstance(response_msg, dict):
@@ -1584,16 +1726,28 @@ class FlightWiseAssistant:
         clear_budget = bool(re.search(r"\b(no budget|any budget|remove budget|ignore budget)\b", lower))
 
         route_or_date_changed = False
-        if origin and origin.lower() != (state.origin_query or "").lower():
-            state.origin_query = origin
-            state.origin_code = None
-            state.origin_name = None
-            route_or_date_changed = True
-        if destination and destination.lower() != (state.destination_query or "").lower():
-            state.destination_query = destination
-            state.destination_code = None
-            state.destination_name = None
-            route_or_date_changed = True
+        if origin:
+            new_o_code = self._resolve_code_or_none(origin)
+            same_origin = bool(
+                (new_o_code and state.origin_code and new_o_code == state.origin_code)
+                or (state.origin_query and origin.lower() == state.origin_query.lower())
+            )
+            if not same_origin:
+                state.origin_query = origin
+                state.origin_code = None
+                state.origin_name = None
+                route_or_date_changed = True
+        if destination:
+            new_d_code = self._resolve_code_or_none(destination)
+            same_dest = bool(
+                (new_d_code and state.destination_code and new_d_code == state.destination_code)
+                or (state.destination_query and destination.lower() == state.destination_query.lower())
+            )
+            if not same_dest:
+                state.destination_query = destination
+                state.destination_code = None
+                state.destination_name = None
+                route_or_date_changed = True
         if dep_date and dep_date != state.departure_date:
             state.departure_date = dep_date
             route_or_date_changed = True
@@ -1615,9 +1769,14 @@ class FlightWiseAssistant:
         is_followup = _detect_followup_question(user_message, has_offers)
         pref_changed = bool(budget is not None or priority is not None or max_stops is not None or clear_stops or clear_budget)
 
-        # Follow-up Q&A on cached offers
-        if has_offers and is_followup and not route_or_date_changed:
-            if pref_changed and any(k in lower for k in ("show", "sort", "rank", "filter", "only", "switch", "under", "below")):
+        # When real offers are already loaded and route/date did NOT change, NEVER lose context
+        # or ask for departure date again: either re-rank/filter or answer the follow-up directly.
+        if has_offers and not route_or_date_changed:
+            wants_rerank = pref_changed and (
+                not is_followup
+                or any(k in lower for k in ("show", "sort", "rank", "filter", "only", "switch", "under", "below", "instead"))
+            )
+            if wants_rerank:
                 _, rec, _ = self._dispatch_tool(
                     "rank_and_compare_flights",
                     {
@@ -1641,7 +1800,7 @@ class FlightWiseAssistant:
 
             _, rec, _ = self._dispatch_tool(
                 "inspect_current_offers",
-                {"detail_focus": "all"},
+                {"detail_focus": "baggage" if any(k in lower for k in ("baggage", "luggage", "bag", "checked", "carry")) else "all"},
                 state,
                 step=1,
             )
@@ -1651,29 +1810,6 @@ class FlightWiseAssistant:
                 mode_used="fallback",
                 mode_label="Rule-Based Fallback",
                 intent="followup_qa",
-                tool_trace=tool_trace,
-                did_search=False,
-            )
-
-        # Re-rank without API re-call
-        if has_offers and pref_changed and not route_or_date_changed:
-            _, rec, _ = self._dispatch_tool(
-                "rank_and_compare_flights",
-                {
-                    "priority": state.priority,
-                    "max_budget": state.budget,
-                    "budget_currency": state.budget_currency,
-                    "max_stops": state.max_stops,
-                },
-                state,
-                step=1,
-            )
-            tool_trace.append(rec)
-            return AssistantReply(
-                message=_fallback_recommendation_summary(state, self._current_summary(state)),
-                mode_used="fallback",
-                mode_label="Rule-Based Fallback",
-                intent="filter_or_rerank",
                 tool_trace=tool_trace,
                 did_search=False,
             )

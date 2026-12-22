@@ -285,6 +285,132 @@ class TestTravelAssistantWorkflows(unittest.TestCase):
         self.assertIn("BGW", tool_msgs[0]["content"])
         self.assertIn("ZRH", tool_msgs[1]["content"])
 
+    def test_recommended_flight_baggage_followup_and_memory_retention(self):
+        """Regression test: follow-up questions must retain route/date/budget/offers and never re-ask date."""
+        assistant, calls = self._make_assistant()
+        state = TravelState()
+
+        # Initial search: Baghdad to Zurich on 2027-01-15 under €1,500
+        r1 = assistant.handle_message(
+            "Find me an affordable flight from Baghdad to Zurich on 2027-01-15 under €1,500",
+            state,
+        )
+        self.assertTrue(r1.did_search)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(state.origin_code, "BGW")
+        self.assertEqual(state.destination_code, "ZRH")
+        self.assertEqual(state.departure_date, "2027-01-15")
+        self.assertEqual(state.budget, 1500.0)
+
+        # Follow-up 1: direct question about recommended flight's checked baggage
+        r2 = assistant.handle_message("Does the recommended flight include checked baggage?", state)
+        self.assertFalse(r2.did_search)
+        self.assertFalse(r2.needs_clarification)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(state.departure_date, "2027-01-15")
+        self.assertEqual(state.destination_code, "ZRH")
+        self.assertIn("yes", r2.message.lower())
+        self.assertIn("option #1", r2.message.lower())
+        self.assertIn("25 kg", r2.message.lower())
+        self.assertNotIn("please share your", r2.message.lower())
+
+        # Follow-up 2: re-mentioning Baghdad to Zurich (Zurich vs Zürich umlaut) must NOT reset route or re-search
+        r3 = assistant.handle_message(
+            "Does the recommended flight from Baghdad to Zurich include checked baggage?",
+            state,
+        )
+        self.assertFalse(r3.did_search)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(state.destination_code, "ZRH")
+        self.assertEqual(state.departure_date, "2027-01-15")
+        self.assertIn("25 kg", r3.message.lower())
+
+        # Follow-up 3: "Can I switch to the fastest flight?" must NOT parse "the" as a destination city
+        r4 = assistant.handle_message("Can I switch to the fastest flight?", state)
+        self.assertFalse(r4.did_search)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(state.destination_code, "ZRH")
+        self.assertEqual(state.priority, "fastest")
+        self.assertEqual(state.ranked_offers[0]["duration_seconds"], 29400)
+
+        # Follow-up 4: general follow-up without hardcoded keyword must still keep context and not ask for date
+        r5 = assistant.handle_message("Tell me more about it", state)
+        self.assertFalse(r5.did_search)
+        self.assertFalse(r5.needs_clarification)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("departure date", r5.message.lower())
+
+    def test_baggage_followup_honest_when_api_omits_baggage(self):
+        """Regression test: when API omits baggage data, report unavailable and never fabricate."""
+        no_baggage_payload = {
+            "segments": [
+                {
+                    "id": "s1",
+                    "departure_date": "2027-01-15",
+                    "departure_time": "09:00",
+                    "arrival_date": "2027-01-15",
+                    "arrival_time": "14:00",
+                    "flight_number": "101",
+                    "departure_airport": {"code": "BGW", "name": "Baghdad International Airport"},
+                    "arrival_airport": {"code": "ZRH", "name": "Zurich Airport"},
+                    "carrier": {"airline_code": "XX", "airline_name": "Sample Air"},
+                    "duration": 18000,
+                }
+            ],
+            "fares": [{"id": "f1", "price_class_name": "Basic", "cabin_class": "Economy"}],
+            "flights_options": [
+                {
+                    "flights": [{"journey_time": 18000, "segments": ["s1"]}],
+                    "offers": [
+                        {
+                            "id": "off1",
+                            "fares": [{"id": "f1", "segments": ["s1"]}],
+                            "price": {"amount": 420.0, "currency": "EUR"},
+                        }
+                    ],
+                }
+            ],
+        }
+        assistant, calls = self._make_assistant(search_side_effect=lambda o, d, dt: no_baggage_payload)
+        state = TravelState()
+
+        assistant.handle_message("Baghdad to Zurich on 2027-01-15 under €1,000", state)
+        self.assertEqual(len(calls), 1)
+
+        reply = assistant.handle_message("Does the recommended flight include checked baggage?", state)
+        self.assertFalse(reply.did_search)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("not available", reply.message.lower())
+        self.assertNotIn("25 kg", reply.message.lower())
+        self.assertNotIn("yes", reply.message.lower())
+
+    def test_llm_runtime_failure_falls_back_honestly(self):
+        """When a configured LLM raises an error, fall back honestly and record last_llm_error."""
+        def failing_chat(**kwargs):
+            raise RuntimeError("simulated upstream 429")
+
+        assistant = FlightWiseAssistant(
+            airports_db=self.airports,
+            search_fn=lambda o, d, dt: self.sample_payload,
+            chat_fn=failing_chat,
+            use_llm=True,
+            engine_status={
+                "available": True,
+                "provider": "gemini",
+                "provider_label": "Google Gemini (Cloud)",
+                "model": "gemini-2.5-flash",
+                "base_url": core.GEMINI_OPENAI_CHAT_URL,
+                "reason": "",
+            },
+        )
+        state = TravelState()
+        reply = assistant.handle_message("Baghdad to Zurich on 2027-01-15 under €1,500", state)
+        self.assertEqual(reply.mode_used, "fallback")
+        self.assertEqual(reply.mode_label, "Rule-Based Fallback")
+        self.assertIsNotNone(state.last_llm_error)
+        self.assertIn("gemini", state.last_llm_error.lower())
+        self.assertEqual(len(state.ranked_offers), 12)
+
     def test_clarification_flow_preserves_state(self):
         assistant, calls = self._make_assistant()
         state = TravelState()
@@ -363,6 +489,11 @@ class TestSearchFlightsErrorClassification(unittest.TestCase):
                 eng = core.detect_llm_engine()
                 self.assertTrue(eng["available"])
                 self.assertEqual(eng["provider"], "gemini")
+            # GOOGLE_API_KEY alias also detected as Gemini cloud agent
+            with mock.patch.dict("os.environ", {"GOOGLE_API_KEY": "dummy_test_key"}, clear=True):
+                eng = core.detect_llm_engine()
+                self.assertTrue(eng["available"])
+                self.assertEqual(eng["provider"], "gemini")
             # Optional free Groq key -> Groq cloud agent
             with mock.patch.dict("os.environ", {"GROQ_API_KEY": "dummy_test_key"}, clear=True):
                 eng = core.detect_llm_engine()
@@ -397,9 +528,40 @@ class TestStreamlitAppRendering(unittest.TestCase):
             self.assertEqual(len(at.session_state["travel_state"].ranked_offers), 12)
             self.assertGreaterEqual(len(at.dataframe), 1)
 
-            at.chat_input[0].set_value("Which flights include checked baggage?").run()
+            at.chat_input[0].set_value("Does the recommended flight include checked baggage?").run()
             self.assertFalse(at.exception, f"Follow-up render raised: {at.exception}")
-            self.assertIn("25 kg", at.session_state["messages"][-1]["content"])
+            last_reply = at.session_state["messages"][-1]["content"]
+            self.assertIn("25 kg", last_reply)
+            self.assertNotIn("please share your", last_reply.lower())
+
+            # Regression test: ensure rendered chat bubble HTML never contains blank lines before </div>
+            import re
+            for md in at.markdown:
+                val = str(md.value)
+                if "fw-msg is-user" in val:
+                    self.assertNotIn("\n\n", val, "Blank line inside user message HTML causes literal </div> in CommonMark")
+                    self.assertIsNone(
+                        re.search(r"^\s+</div>", val, flags=re.M),
+                        "Indented </div> inside user message HTML causes literal </div> rendering",
+                    )
+                    self.assertEqual(val.count("<div"), val.count("</div>"))
+
+        # Verify clean_html_block & build_chat_message_html directly for literal </div> & XSS safety
+        import streamlit_app as app_mod
+        user_html = app_mod.build_chat_message_html({
+            "role": "user",
+            "content": "Does the recommended flight include checked baggage?\nThanks!",
+        })
+        self.assertNotIn("\n\n", user_html)
+        self.assertEqual(user_html.count("<div"), user_html.count("</div>"))
+        self.assertNotIn("\n", user_html)
+
+        xss_html = app_mod.build_chat_message_html({
+            "role": "user",
+            "content": "</div><script>alert(1)</script>",
+        })
+        self.assertIn("&lt;/div&gt;&lt;script&gt;", xss_html)
+        self.assertNotIn("<script>", xss_html)
 
         # Verify DNS error renders cleanly without crashing the Streamlit app
         dns_err = core.NetworkResolutionError(
