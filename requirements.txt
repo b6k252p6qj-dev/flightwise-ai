@@ -1,5 +1,2 @@
-
-streamlit
-requests
-pandas
-python-dotenv
+streamlit>=1.38.0
+pandas>=2.0.0

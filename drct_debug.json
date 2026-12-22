@@ -1,0 +1,971 @@
+{
+  "passengers": [
+    {
+      "id": "PAX_1",
+      "type": "ADT"
+    }
+  ],
+  "segments": [
+    {
+      "id": "6b2a8596a1c708003dc5329f",
+      "departure_date": "2027-01-16",
+      "departure_time": "12:45",
+      "arrival_date": "2027-01-16",
+      "arrival_time": "13:45",
+      "flight_number": "1913",
+      "aircraft": "AIRBUS 320-200",
+      "departure_airport": {
+        "code": "IST",
+        "name": "Istanbul New Airport"
+      },
+      "arrival_airport": {
+        "code": "ZRH",
+        "name": "Zurich Airport"
+      },
+      "carrier": {
+        "airline_code": "TK",
+        "airline_name": "Turkish Airlines"
+      },
+      "departure_city": {
+        "name": "Istanbul",
+        "code": "IST"
+      },
+      "arrival_city": {
+        "name": "Zurich",
+        "code": "ZRH"
+      },
+      "duration": 10800,
+      "next_day": false
+    },
+    {
+      "id": "6b2a8596a1c708003dc532a0",
+      "departure_date": "2027-01-16",
+      "departure_time": "08:55",
+      "arrival_date": "2027-01-16",
+      "arrival_time": "10:00",
+      "flight_number": "1907",
+      "aircraft": "A321 NEO",
+      "departure_airport": {
+        "code": "IST",
+        "name": "Istanbul New Airport"
+      },
+      "arrival_airport": {
+        "code": "ZRH",
+        "name": "Zurich Airport"
+      },
+      "carrier": {
+        "airline_code": "TK",
+        "airline_name": "Turkish Airlines"
+      },
+      "departure_city": {
+        "name": "Istanbul",
+        "code": "IST"
+      },
+      "arrival_city": {
+        "name": "Zurich",
+        "code": "ZRH"
+      },
+      "duration": 11100,
+      "next_day": false
+    },
+    {
+      "id": "6b2a8596a1c708003dc532a1",
+      "departure_date": "2027-01-15",
+      "departure_time": "16:35",
+      "arrival_date": "2027-01-15",
+      "arrival_time": "17:35",
+      "flight_number": "1909",
+      "aircraft": "AIRBUS 320-200",
+      "departure_airport": {
+        "code": "IST",
+        "name": "Istanbul New Airport"
+      },
+      "arrival_airport": {
+        "code": "ZRH",
+        "name": "Zurich Airport"
+      },
+      "carrier": {
+        "airline_code": "TK",
+        "airline_name": "Turkish Airlines"
+      },
+      "departure_city": {
+        "name": "Istanbul",
+        "code": "IST"
+      },
+      "arrival_city": {
+        "name": "Zurich",
+        "code": "ZRH"
+      },
+      "duration": 10800,
+      "next_day": false
+    },
+    {
+      "id": "6b2a8596a1c708003dc532a2",
+      "departure_date": "2027-01-15",
+      "departure_time": "08:55",
+      "arrival_date": "2027-01-15",
+      "arrival_time": "10:00",
+      "flight_number": "1907",
+      "aircraft": "A321 NEO",
+      "departure_airport": {
+        "code": "IST",
+        "name": "Istanbul New Airport"
+      },
+      "arrival_airport": {
+        "code": "ZRH",
+        "name": "Zurich Airport"
+      },
+      "carrier": {
+        "airline_code": "TK",
+        "airline_name": "Turkish Airlines"
+      },
+      "departure_city": {
+        "name": "Istanbul",
+        "code": "IST"
+      },
+      "arrival_city": {
+        "name": "Zurich",
+        "code": "ZRH"
+      },
+      "duration": 11100,
+      "next_day": false
+    },
+    {
+      "id": "6b2a8596a1c708003dc532a3",
+      "departure_date": "2027-01-15",
+      "departure_time": "12:45",
+      "arrival_date": "2027-01-15",
+      "arrival_time": "13:45",
+      "flight_number": "1913",
+      "aircraft": "AIRBUS 320-200",
+      "departure_airport": {
+        "code": "IST",
+        "name": "Istanbul New Airport"
+      },
+      "arrival_airport": {
+        "code": "ZRH",
+        "name": "Zurich Airport"
+      },
+      "carrier": {
+        "airline_code": "TK",
+        "airline_name": "Turkish Airlines"
+      },
+      "departure_city": {
+        "name": "Istanbul",
+        "code": "IST"
+      },
+      "arrival_city": {
+        "name": "Zurich",
+        "code": "ZRH"
+      },
+      "duration": 10800,
+      "next_day": false
+    },
+    {
+      "id": "6b2a8596a1c708003dc532a4",
+      "departure_date": "2027-01-15",
+      "departure_time": "02:50",
+      "arrival_date": "2027-01-15",
+      "arrival_time": "06:00",
+      "flight_number": "303",
+      "departure_terminal": "A",
+      "aircraft": "A321 NEO",
+      "departure_airport": {
+        "code": "BGW",
+        "name": "Baghdad International Airport"
+      },
+      "arrival_airport": {
+        "code": "IST",
+        "name": "Istanbul New Airport"
+      },
+      "carrier": {
+        "airline_code": "TK",
+        "airline_name": "Turkish Airlines"
+      },
+      "departure_city": {
+        "name": "Baghdad",
+        "code": "BGW"
+      },
+      "arrival_city": {
+        "name": "Istanbul",
+        "code": "IST"
+      },
+      "duration": 11400,
+      "next_day": false
+    },
+    {
+      "id": "6b2a8596a1c708003dc532a5",
+      "departure_date": "2027-01-15",
+      "departure_time": "21:20",
+      "arrival_date": "2027-01-15",
+      "arrival_time": "22:25",
+      "flight_number": "1911",
+      "aircraft": "A321 NEO",
+      "departure_airport": {
+        "code": "IST",
+        "name": "Istanbul New Airport"
+      },
+      "arrival_airport": {
+        "code": "ZRH",
+        "name": "Zurich Airport"
+      },
+      "carrier": {
+        "airline_code": "TK",
+        "airline_name": "Turkish Airlines"
+      },
+      "departure_city": {
+        "name": "Istanbul",
+        "code": "IST"
+      },
+      "arrival_city": {
+        "name": "Zurich",
+        "code": "ZRH"
+      },
+      "duration": 11100,
+      "next_day": false
+    },
+    {
+      "id": "6b2a8596a1c708003dc532a6",
+      "departure_date": "2027-01-15",
+      "departure_time": "11:25",
+      "arrival_date": "2027-01-15",
+      "arrival_time": "14:35",
+      "flight_number": "843",
+      "departure_terminal": "A",
+      "aircraft": "A321 NEO",
+      "departure_airport": {
+        "code": "BGW",
+        "name": "Baghdad International Airport"
+      },
+      "arrival_airport": {
+        "code": "IST",
+        "name": "Istanbul New Airport"
+      },
+      "carrier": {
+        "airline_code": "TK",
+        "airline_name": "Turkish Airlines"
+      },
+      "departure_city": {
+        "name": "Baghdad",
+        "code": "BGW"
+      },
+      "arrival_city": {
+        "name": "Istanbul",
+        "code": "IST"
+      },
+      "duration": 11400,
+      "next_day": false
+    },
+    {
+      "id": "6b2a8596a1c708003dc532a7",
+      "departure_date": "2027-01-15",
+      "departure_time": "06:10",
+      "arrival_date": "2027-01-15",
+      "arrival_time": "09:25",
+      "flight_number": "803",
+      "departure_terminal": "A",
+      "aircraft": "A321 NEO",
+      "departure_airport": {
+        "code": "BGW",
+        "name": "Baghdad International Airport"
+      },
+      "arrival_airport": {
+        "code": "IST",
+        "name": "Istanbul New Airport"
+      },
+      "carrier": {
+        "airline_code": "TK",
+        "airline_name": "Turkish Airlines"
+      },
+      "departure_city": {
+        "name": "Baghdad",
+        "code": "BGW"
+      },
+      "arrival_city": {
+        "name": "Istanbul",
+        "code": "IST"
+      },
+      "duration": 11700,
+      "next_day": false
+    }
+  ],
+  "fares": [
+    {
+      "id": "6b2a8596a1c708003dc532a8",
+      "price_class_name": "Eco Fly",
+      "fare_basis_code": "OSCLO",
+      "class_of_service": "O",
+      "cabin_class": "Economy",
+      "baggage": [
+        {
+          "quantity": 1,
+          "type": "checked",
+          "max_weight": {
+            "unit": "KG",
+            "value": 25
+          }
+        },
+        {
+          "quantity": 1,
+          "type": "carry-on",
+          "max_weight": {
+            "unit": "KG",
+            "value": 8
+          }
+        }
+      ]
+    },
+    {
+      "id": "6b2a8596a1c708003dc532a9",
+      "price_class_name": "Eco Fly",
+      "fare_basis_code": "SSCLO",
+      "class_of_service": "S",
+      "cabin_class": "Economy",
+      "baggage": [
+        {
+          "quantity": 1,
+          "type": "checked",
+          "max_weight": {
+            "unit": "KG",
+            "value": 25
+          }
+        },
+        {
+          "quantity": 1,
+          "type": "carry-on",
+          "max_weight": {
+            "unit": "KG",
+            "value": 8
+          }
+        }
+      ]
+    },
+    {
+      "id": "6b2a8596a1c708003dc532aa",
+      "price_class_name": "Eco Fly",
+      "fare_basis_code": "HSCLO",
+      "class_of_service": "H",
+      "cabin_class": "Economy",
+      "baggage": [
+        {
+          "quantity": 1,
+          "type": "checked",
+          "max_weight": {
+            "unit": "KG",
+            "value": 25
+          }
+        },
+        {
+          "quantity": 1,
+          "type": "carry-on",
+          "max_weight": {
+            "unit": "KG",
+            "value": 8
+          }
+        }
+      ]
+    }
+  ],
+  "flights_options": [
+    {
+      "flights": [
+        {
+          "id": "PJ_0_F_10",
+          "journey_time": 46800,
+          "segments": [
+            "6b2a8596a1c708003dc532a6",
+            "6b2a8596a1c708003dc532a5"
+          ]
+        }
+      ],
+      "offers": [
+        {
+          "id": "TK_6b2a8596a1c708003dc532ab",
+          "expire_at": "2026-12-22T16:43:42+02:00",
+          "fares": [
+            {
+              "id": "6b2a8596a1c708003dc532a8",
+              "segments": [
+                "6b2a8596a1c708003dc532a6",
+                "6b2a8596a1c708003dc532a5"
+              ]
+            }
+          ],
+          "price": {
+            "amount": 545.44,
+            "currency": "EUR"
+          },
+          "channel": "Turkish",
+          "price_details": [
+            {
+              "count": 1,
+              "price": {
+                "amount": 545.44,
+                "currency": "EUR"
+              },
+              "fare": {
+                "amount": 365.0,
+                "currency": "EUR"
+              },
+              "taxes": {
+                "amount": 180.44,
+                "currency": "EUR"
+              },
+              "type": "ADT"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "flights": [
+        {
+          "id": "PJ_0_F_9",
+          "journey_time": 65700,
+          "segments": [
+            "6b2a8596a1c708003dc532a7",
+            "6b2a8596a1c708003dc532a5"
+          ]
+        }
+      ],
+      "offers": [
+        {
+          "id": "TK_6b2a8596a1c708003dc532ac",
+          "expire_at": "2026-12-22T16:43:42+02:00",
+          "fares": [
+            {
+              "id": "6b2a8596a1c708003dc532a8",
+              "segments": [
+                "6b2a8596a1c708003dc532a7",
+                "6b2a8596a1c708003dc532a5"
+              ]
+            }
+          ],
+          "price": {
+            "amount": 545.44,
+            "currency": "EUR"
+          },
+          "channel": "Turkish",
+          "price_details": [
+            {
+              "count": 1,
+              "price": {
+                "amount": 545.44,
+                "currency": "EUR"
+              },
+              "fare": {
+                "amount": 365.0,
+                "currency": "EUR"
+              },
+              "taxes": {
+                "amount": 180.44,
+                "currency": "EUR"
+              },
+              "type": "ADT"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "flights": [
+        {
+          "id": "PJ_0_F_0",
+          "journey_time": 77700,
+          "segments": [
+            "6b2a8596a1c708003dc532a4",
+            "6b2a8596a1c708003dc532a5"
+          ]
+        }
+      ],
+      "offers": [
+        {
+          "id": "TK_6b2a8596a1c708003dc532ad",
+          "expire_at": "2026-12-22T16:43:42+02:00",
+          "fares": [
+            {
+              "id": "6b2a8596a1c708003dc532a8",
+              "segments": [
+                "6b2a8596a1c708003dc532a4",
+                "6b2a8596a1c708003dc532a5"
+              ]
+            }
+          ],
+          "price": {
+            "amount": 545.44,
+            "currency": "EUR"
+          },
+          "channel": "Turkish",
+          "price_details": [
+            {
+              "count": 1,
+              "price": {
+                "amount": 545.44,
+                "currency": "EUR"
+              },
+              "fare": {
+                "amount": 365.0,
+                "currency": "EUR"
+              },
+              "taxes": {
+                "amount": 180.44,
+                "currency": "EUR"
+              },
+              "type": "ADT"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "flights": [
+        {
+          "id": "PJ_0_F_7",
+          "journey_time": 102000,
+          "segments": [
+            "6b2a8596a1c708003dc532a6",
+            "6b2a8596a1c708003dc5329f"
+          ]
+        }
+      ],
+      "offers": [
+        {
+          "id": "TK_6b2a8596a1c708003dc532ae",
+          "expire_at": "2026-12-22T16:43:42+02:00",
+          "fares": [
+            {
+              "id": "6b2a8596a1c708003dc532a8",
+              "segments": [
+                "6b2a8596a1c708003dc532a6",
+                "6b2a8596a1c708003dc5329f"
+              ]
+            }
+          ],
+          "price": {
+            "amount": 545.44,
+            "currency": "EUR"
+          },
+          "channel": "Turkish",
+          "price_details": [
+            {
+              "count": 1,
+              "price": {
+                "amount": 545.44,
+                "currency": "EUR"
+              },
+              "fare": {
+                "amount": 365.0,
+                "currency": "EUR"
+              },
+              "taxes": {
+                "amount": 180.44,
+                "currency": "EUR"
+              },
+              "type": "ADT"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "flights": [
+        {
+          "id": "PJ_0_F_6",
+          "journey_time": 29400,
+          "segments": [
+            "6b2a8596a1c708003dc532a6",
+            "6b2a8596a1c708003dc532a1"
+          ]
+        }
+      ],
+      "offers": [
+        {
+          "id": "TK_6b2a8596a1c708003dc532af",
+          "expire_at": "2026-12-22T16:43:42+02:00",
+          "fares": [
+            {
+              "id": "6b2a8596a1c708003dc532a9",
+              "segments": [
+                "6b2a8596a1c708003dc532a6",
+                "6b2a8596a1c708003dc532a1"
+              ]
+            }
+          ],
+          "price": {
+            "amount": 601.44,
+            "currency": "EUR"
+          },
+          "channel": "Turkish",
+          "price_details": [
+            {
+              "count": 1,
+              "price": {
+                "amount": 601.44,
+                "currency": "EUR"
+              },
+              "fare": {
+                "amount": 421.0,
+                "currency": "EUR"
+              },
+              "taxes": {
+                "amount": 180.44,
+                "currency": "EUR"
+              },
+              "type": "ADT"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "flights": [
+        {
+          "id": "PJ_0_F_1",
+          "journey_time": 34500,
+          "segments": [
+            "6b2a8596a1c708003dc532a7",
+            "6b2a8596a1c708003dc532a3"
+          ]
+        }
+      ],
+      "offers": [
+        {
+          "id": "TK_6b2a8596a1c708003dc532b0",
+          "expire_at": "2026-12-22T16:43:42+02:00",
+          "fares": [
+            {
+              "id": "6b2a8596a1c708003dc532a9",
+              "segments": [
+                "6b2a8596a1c708003dc532a7",
+                "6b2a8596a1c708003dc532a3"
+              ]
+            }
+          ],
+          "price": {
+            "amount": 601.44,
+            "currency": "EUR"
+          },
+          "channel": "Turkish",
+          "price_details": [
+            {
+              "count": 1,
+              "price": {
+                "amount": 601.44,
+                "currency": "EUR"
+              },
+              "fare": {
+                "amount": 421.0,
+                "currency": "EUR"
+              },
+              "taxes": {
+                "amount": 180.44,
+                "currency": "EUR"
+              },
+              "type": "ADT"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "flights": [
+        {
+          "id": "PJ_0_F_2",
+          "journey_time": 46500,
+          "segments": [
+            "6b2a8596a1c708003dc532a4",
+            "6b2a8596a1c708003dc532a3"
+          ]
+        }
+      ],
+      "offers": [
+        {
+          "id": "TK_6b2a8596a1c708003dc532b1",
+          "expire_at": "2026-12-22T16:43:42+02:00",
+          "fares": [
+            {
+              "id": "6b2a8596a1c708003dc532a9",
+              "segments": [
+                "6b2a8596a1c708003dc532a4",
+                "6b2a8596a1c708003dc532a3"
+              ]
+            }
+          ],
+          "price": {
+            "amount": 601.44,
+            "currency": "EUR"
+          },
+          "channel": "Turkish",
+          "price_details": [
+            {
+              "count": 1,
+              "price": {
+                "amount": 601.44,
+                "currency": "EUR"
+              },
+              "fare": {
+                "amount": 421.0,
+                "currency": "EUR"
+              },
+              "taxes": {
+                "amount": 180.44,
+                "currency": "EUR"
+              },
+              "type": "ADT"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "flights": [
+        {
+          "id": "PJ_0_F_11",
+          "journey_time": 48300,
+          "segments": [
+            "6b2a8596a1c708003dc532a7",
+            "6b2a8596a1c708003dc532a1"
+          ]
+        }
+      ],
+      "offers": [
+        {
+          "id": "TK_6b2a8596a1c708003dc532b2",
+          "expire_at": "2026-12-22T16:43:42+02:00",
+          "fares": [
+            {
+              "id": "6b2a8596a1c708003dc532a9",
+              "segments": [
+                "6b2a8596a1c708003dc532a7",
+                "6b2a8596a1c708003dc532a1"
+              ]
+            }
+          ],
+          "price": {
+            "amount": 601.44,
+            "currency": "EUR"
+          },
+          "channel": "Turkish",
+          "price_details": [
+            {
+              "count": 1,
+              "price": {
+                "amount": 601.44,
+                "currency": "EUR"
+              },
+              "fare": {
+                "amount": 421.0,
+                "currency": "EUR"
+              },
+              "taxes": {
+                "amount": 180.44,
+                "currency": "EUR"
+              },
+              "type": "ADT"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "flights": [
+        {
+          "id": "PJ_0_F_4",
+          "journey_time": 60300,
+          "segments": [
+            "6b2a8596a1c708003dc532a4",
+            "6b2a8596a1c708003dc532a1"
+          ]
+        }
+      ],
+      "offers": [
+        {
+          "id": "TK_6b2a8596a1c708003dc532b3",
+          "expire_at": "2026-12-22T16:43:42+02:00",
+          "fares": [
+            {
+              "id": "6b2a8596a1c708003dc532a9",
+              "segments": [
+                "6b2a8596a1c708003dc532a4",
+                "6b2a8596a1c708003dc532a1"
+              ]
+            }
+          ],
+          "price": {
+            "amount": 601.44,
+            "currency": "EUR"
+          },
+          "channel": "Turkish",
+          "price_details": [
+            {
+              "count": 1,
+              "price": {
+                "amount": 601.44,
+                "currency": "EUR"
+              },
+              "fare": {
+                "amount": 421.0,
+                "currency": "EUR"
+              },
+              "taxes": {
+                "amount": 180.44,
+                "currency": "EUR"
+              },
+              "type": "ADT"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "flights": [
+        {
+          "id": "PJ_0_F_8",
+          "journey_time": 33000,
+          "segments": [
+            "6b2a8596a1c708003dc532a4",
+            "6b2a8596a1c708003dc532a2"
+          ]
+        }
+      ],
+      "offers": [
+        {
+          "id": "TK_6b2a8596a1c708003dc532b4",
+          "expire_at": "2026-12-22T16:43:42+02:00",
+          "fares": [
+            {
+              "id": "6b2a8596a1c708003dc532aa",
+              "segments": [
+                "6b2a8596a1c708003dc532a4",
+                "6b2a8596a1c708003dc532a2"
+              ]
+            }
+          ],
+          "price": {
+            "amount": 658.44,
+            "currency": "EUR"
+          },
+          "channel": "Turkish",
+          "price_details": [
+            {
+              "count": 1,
+              "price": {
+                "amount": 658.44,
+                "currency": "EUR"
+              },
+              "fare": {
+                "amount": 478.0,
+                "currency": "EUR"
+              },
+              "taxes": {
+                "amount": 180.44,
+                "currency": "EUR"
+              },
+              "type": "ADT"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "flights": [
+        {
+          "id": "PJ_0_F_5",
+          "journey_time": 88500,
+          "segments": [
+            "6b2a8596a1c708003dc532a6",
+            "6b2a8596a1c708003dc532a0"
+          ]
+        }
+      ],
+      "offers": [
+        {
+          "id": "TK_6b2a8596a1c708003dc532b5",
+          "expire_at": "2026-12-22T16:43:42+02:00",
+          "fares": [
+            {
+              "id": "6b2a8596a1c708003dc532aa",
+              "segments": [
+                "6b2a8596a1c708003dc532a6",
+                "6b2a8596a1c708003dc532a0"
+              ]
+            }
+          ],
+          "price": {
+            "amount": 658.44,
+            "currency": "EUR"
+          },
+          "channel": "Turkish",
+          "price_details": [
+            {
+              "count": 1,
+              "price": {
+                "amount": 658.44,
+                "currency": "EUR"
+              },
+              "fare": {
+                "amount": 478.0,
+                "currency": "EUR"
+              },
+              "taxes": {
+                "amount": 180.44,
+                "currency": "EUR"
+              },
+              "type": "ADT"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "flights": [
+        {
+          "id": "PJ_0_F_3",
+          "journey_time": 107400,
+          "segments": [
+            "6b2a8596a1c708003dc532a7",
+            "6b2a8596a1c708003dc532a0"
+          ]
+        }
+      ],
+      "offers": [
+        {
+          "id": "TK_6b2a8596a1c708003dc532b6",
+          "expire_at": "2026-12-22T16:43:42+02:00",
+          "fares": [
+            {
+              "id": "6b2a8596a1c708003dc532aa",
+              "segments": [
+                "6b2a8596a1c708003dc532a7",
+                "6b2a8596a1c708003dc532a0"
+              ]
+            }
+          ],
+          "price": {
+            "amount": 658.44,
+            "currency": "EUR"
+          },
+          "channel": "Turkish",
+          "price_details": [
+            {
+              "count": 1,
+              "price": {
+                "amount": 658.44,
+                "currency": "EUR"
+              },
+              "fare": {
+                "amount": 478.0,
+                "currency": "EUR"
+              },
+              "taxes": {
+                "amount": 180.44,
+                "currency": "EUR"
+              },
+              "type": "ADT"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

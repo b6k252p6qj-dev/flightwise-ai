@@ -1,0 +1,419 @@
+"""Automated unit and integration tests for FlightWise AI.
+
+Uses unittest and the project's real DRCT response snapshot (drct_debug.json)
+plus mocked network failure modes so tests run reliably offline and never expose secrets.
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+import unittest
+import urllib.error
+from pathlib import Path
+from unittest import mock
+
+import flight_agent as core
+from travel_assistant import (
+    FlightWiseAssistant,
+    TravelState,
+    tool_compare_and_rank_flights,
+)
+
+PROJECT_DIR = Path(__file__).resolve().parent
+SAMPLE_DRCT_FILE = PROJECT_DIR / "drct_debug.json"
+
+
+def load_sample_drct_payload():
+    return json.loads(SAMPLE_DRCT_FILE.read_text(encoding="utf-8"))
+
+
+class TestAirportLookup(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.airports = core.load_airports()
+
+    def test_english_city_lookup(self):
+        bgw = core.find_airports("Baghdad", self.airports)
+        zrh = core.find_airports("Zurich", self.airports)
+        self.assertTrue(bgw and bgw[0]["code"] == "BGW")
+        self.assertTrue(zrh and zrh[0]["code"] == "ZRH")
+
+    def test_arabic_city_aliases(self):
+        bgw = core.find_airports("بغداد", self.airports)
+        zrh = core.find_airports("زيورخ", self.airports)
+        ist = core.find_airports("إسطنبول", self.airports)
+        self.assertEqual(bgw[0]["code"], "BGW")
+        self.assertEqual(zrh[0]["code"], "ZRH")
+        self.assertEqual(ist[0]["code"], "IST")
+
+    def test_iata_code_lookup(self):
+        self.assertEqual(core.find_airports("BGW", self.airports)[0]["code"], "BGW")
+        self.assertEqual(core.find_airports("zrh", self.airports)[0]["code"], "ZRH")
+
+    def test_major_airport_prioritized_for_london(self):
+        london = core.find_airports("London", self.airports)
+        self.assertTrue(len(london) >= 2)
+        self.assertEqual(london[0].get("type"), "large_airport")
+
+    def test_unknown_city_returns_empty(self):
+        self.assertEqual(core.find_airports("AtlantisNotACity", self.airports), [])
+
+
+class TestOfferParsingAndRanking(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.raw = load_sample_drct_payload()
+        cls.offers, cls.rejected = core.parse_flight_offers(cls.raw)
+
+    def test_parses_real_drct_snapshot_with_baggage_and_fares(self):
+        self.assertGreater(len(self.offers), 0)
+        first = self.offers[0]
+        self.assertEqual(first["origin"], "BGW")
+        self.assertEqual(first["destination"], "ZRH")
+        self.assertEqual(first["currency"], "EUR")
+        self.assertGreater(first["duration_seconds"], 0)
+        self.assertTrue(first["baggage"], "Expected baggage items resolved via fare_map")
+        self.assertTrue(first["checked_bag_included"])
+        self.assertTrue(first["carry_on_included"])
+        self.assertEqual(first["fare_name"], "Eco Fly")
+        self.assertIsNotNone(first["base_fare"])
+        self.assertIsNotNone(first["taxes"])
+
+    def test_ranking_cheapest_vs_fastest(self):
+        cheapest_res = tool_compare_and_rank_flights(
+            self.offers, priority="cheapest", budget=1500, budget_currency="EUR"
+        )
+        fastest_res = tool_compare_and_rank_flights(
+            self.offers, priority="fastest", budget=1500, budget_currency="EUR"
+        )
+        top_cheap = cheapest_res["ranked_offers"][0]
+        top_fast = fastest_res["ranked_offers"][0]
+
+        self.assertEqual(top_cheap["price"], min(o["price"] for o in self.offers))
+        self.assertEqual(top_fast["duration_seconds"], min(o["duration_seconds"] for o in self.offers))
+        self.assertLess(top_fast["duration_seconds"], top_cheap["duration_seconds"])
+        self.assertIn("Lowest Price", top_cheap["badges"])
+        self.assertIn("Fastest Journey", top_fast["badges"])
+        self.assertTrue(top_cheap["within_budget"])
+
+    def test_invalid_connection_rejected(self):
+        bad_payload = {
+            "segments": [
+                {
+                    "id": "s1",
+                    "departure_date": "2027-01-15",
+                    "departure_time": "14:00",
+                    "arrival_date": "2027-01-15",
+                    "arrival_time": "16:00",
+                    "departure_airport": {"code": "BGW", "name": "Baghdad"},
+                    "arrival_airport": {"code": "IST", "name": "Istanbul"},
+                    "carrier": {"airline_name": "TestAir", "airline_code": "TA"},
+                },
+                {
+                    "id": "s2",
+                    "departure_date": "2027-01-15",
+                    "departure_time": "12:00",  # departs before s1 arrives!
+                    "arrival_date": "2027-01-15",
+                    "arrival_time": "15:00",
+                    "departure_airport": {"code": "IST", "name": "Istanbul"},
+                    "arrival_airport": {"code": "ZRH", "name": "Zurich"},
+                    "carrier": {"airline_name": "TestAir", "airline_code": "TA"},
+                },
+            ],
+            "fares": [],
+            "flights_options": [
+                {
+                    "flights": [{"segments": ["s1", "s2"]}],
+                    "offers": [{"id": "bad1", "price": {"amount": 300, "currency": "EUR"}}],
+                }
+            ],
+        }
+        offers, rejected = core.parse_flight_offers(bad_payload)
+        self.assertEqual(offers, [])
+        self.assertEqual(rejected, 1)
+
+
+class TestTravelAssistantWorkflows(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.airports = core.load_airports()
+        cls.sample_payload = load_sample_drct_payload()
+
+    def _make_assistant(self, search_side_effect=None):
+        calls = []
+
+        def fake_search(origin, dest, dep_date):
+            calls.append((origin, dest, dep_date))
+            if search_side_effect:
+                return search_side_effect(origin, dest, dep_date)
+            return self.sample_payload
+
+        assistant = FlightWiseAssistant(
+            airports_db=self.airports,
+            search_fn=fake_search,
+            use_llm=False,
+        )
+        return assistant, calls
+
+    def test_natural_language_search_and_followups_without_redundant_api_call(self):
+        assistant, calls = self._make_assistant()
+        state = TravelState()
+
+        # 1. Initial NL request
+        reply1 = assistant.handle_message(
+            "Find me an affordable flight from Baghdad to Zurich on 2027-01-15 under €1,500",
+            state,
+        )
+        self.assertTrue(reply1.did_search)
+        self.assertEqual(reply1.mode_used, "fallback")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0], ("BGW", "ZRH", "2027-01-15"))
+        self.assertEqual(state.budget, 1500.0)
+        self.assertEqual(state.budget_currency, "EUR")
+        self.assertEqual(state.priority, "cheapest")
+        self.assertGreater(len(state.ranked_offers), 0)
+        tool_names = [t.tool for t in reply1.tool_trace]
+        self.assertIn("lookup_airports", tool_names)
+        self.assertIn("search_flights", tool_names)
+        self.assertIn("rank_and_compare_flights", tool_names)
+
+        # 2. Follow-up question about baggage (must NOT re-call API)
+        reply2 = assistant.handle_message("Which flights include checked baggage?", state)
+        self.assertFalse(reply2.did_search)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("25 kg", reply2.message)
+        self.assertEqual(reply2.tool_trace[0].tool, "inspect_current_offers")
+
+        # 3. Re-rank request (must NOT re-call API)
+        reply3 = assistant.handle_message("Show me the fastest option instead", state)
+        self.assertFalse(reply3.did_search)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(state.priority, "fastest")
+        self.assertEqual(state.ranked_offers[0]["duration_seconds"], 29400)
+
+        # 4. Date change (MUST re-call API with new date)
+        reply4 = assistant.handle_message("Now check 2027-01-20 instead", state)
+        self.assertTrue(reply4.did_search)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1], ("BGW", "ZRH", "2027-01-20"))
+
+    def test_native_tool_calling_agent_loop_executes_real_tools(self):
+        """Verify multi-step native tool-calling loop executes tools and feeds results back to LLM."""
+        search_calls = []
+
+        def fake_search(o, d, dt):
+            search_calls.append((o, d, dt))
+            return self.sample_payload
+
+        # Simulate an LLM making 3 tool-calling turns then producing a grounded answer
+        scripted_responses = [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"function": {"name": "lookup_airports", "arguments": {"query": "Baghdad"}}},
+                    {"function": {"name": "lookup_airports", "arguments": {"query": "Zurich"}}},
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "search_flights",
+                            "arguments": {
+                                "origin_code": "BGW",
+                                "destination_code": "ZRH",
+                                "departure_date": "2027-01-15",
+                            },
+                        }
+                    }
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "rank_and_compare_flights",
+                            "arguments": {
+                                "priority": "fastest",
+                                "max_budget": 1500,
+                                "budget_currency": "EUR",
+                            },
+                        }
+                    }
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": "The fastest flight from BGW to ZRH on 2027-01-15 is Turkish Airlines at €601.44 (8h 10m).",
+            },
+        ]
+        captured_messages = []
+
+        def fake_chat(messages, tools=None, model=None, timeout=45, think=False):
+            captured_messages.append(list(messages))
+            return scripted_responses.pop(0)
+
+        assistant = FlightWiseAssistant(
+            airports_db=self.airports,
+            search_fn=fake_search,
+            chat_fn=fake_chat,
+            use_llm=True,
+            ollama_status={"available": True, "reachable": True, "model": "gemma4:e2b", "models": ["gemma4:e2b"]},
+        )
+        state = TravelState()
+        reply = assistant.handle_message("Find the fastest flight from Baghdad to Zurich on 2027-01-15 under €1,500", state)
+
+        self.assertEqual(reply.mode_used, "llm")
+        self.assertIn("gemma4:e2b", reply.mode_label)
+        self.assertTrue(reply.did_search)
+        self.assertEqual(search_calls, [("BGW", "ZRH", "2027-01-15")])
+        self.assertEqual(state.priority, "fastest")
+        self.assertEqual(state.ranked_offers[0]["duration_seconds"], 29400)
+        self.assertEqual(
+            [t.tool for t in reply.tool_trace],
+            ["lookup_airports", "lookup_airports", "search_flights", "rank_and_compare_flights"],
+        )
+        # Verify real tool outputs were fed back to the LLM as role='tool' messages
+        tool_msgs = [m for m in captured_messages[-1] if m.get("role") == "tool"]
+        self.assertEqual(len(tool_msgs), 4)
+        self.assertIn("BGW", tool_msgs[0]["content"])
+        self.assertIn("ZRH", tool_msgs[1]["content"])
+
+    def test_clarification_flow_preserves_state(self):
+        assistant, calls = self._make_assistant()
+        state = TravelState()
+
+        # Missing departure date
+        reply1 = assistant.handle_message(
+            "Find me an affordable flight from Baghdad to Zurich under €1,500",
+            state,
+        )
+        self.assertTrue(reply1.needs_clarification)
+        self.assertEqual(len(calls), 0)
+        self.assertEqual(state.origin_query.lower(), "baghdad")
+        self.assertEqual(state.destination_query.lower(), "zurich")
+        self.assertEqual(state.budget, 1500.0)
+        self.assertIn("departure date", reply1.message.lower())
+
+        # User supplies date in follow-up turn
+        reply2 = assistant.handle_message("January 15, 2027", state)
+        self.assertFalse(reply2.needs_clarification)
+        self.assertTrue(reply2.did_search)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0], ("BGW", "ZRH", "2027-01-15"))
+
+    def test_dns_error_and_timeout_handled_gracefully(self):
+        def raise_dns(o, d, dt):
+            raise core.NetworkResolutionError(
+                "Could not resolve sandbox-api.drct.aero",
+                details="[Errno 8] nodename nor servname provided, or not known",
+            )
+
+        assistant, _ = self._make_assistant(search_side_effect=raise_dns)
+        state = TravelState()
+        reply = assistant.handle_message("Baghdad to Zurich on 2027-01-15", state)
+        self.assertIsNotNone(reply.error)
+        self.assertEqual(reply.error["category"], "dns_error")
+        self.assertEqual(state.last_error["category"], "dns_error")
+        self.assertIn("sandbox-api.drct.aero", reply.message)
+
+    def test_empty_api_results_handled_gracefully(self):
+        assistant, _ = self._make_assistant(search_side_effect=lambda o, d, dt: {"flights_options": []})
+        state = TravelState()
+        reply = assistant.handle_message("Baghdad to Zurich on 2027-01-15", state)
+        self.assertIsNone(reply.error)
+        self.assertEqual(state.offers, [])
+        self.assertIn("No flight offers", reply.message)
+
+
+class TestSearchFlightsErrorClassification(unittest.TestCase):
+    def test_urlerror_gaierror_classified_as_network_resolution_error(self):
+        gai = socket.gaierror(8, "nodename nor servname provided, or not known")
+        with mock.patch.dict("os.environ", {"DRCT_API_KEY": "test_dummy_key"}):
+            with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError(gai)):
+                with self.assertRaises(core.NetworkResolutionError) as ctx:
+                    core.search_flights("BGW", "ZRH", "2027-01-15")
+        self.assertEqual(ctx.exception.category, "dns_error")
+        self.assertIn("sandbox-api.drct.aero", str(ctx.exception))
+
+    def test_timeout_classified_as_api_connection_error(self):
+        with mock.patch.dict("os.environ", {"DRCT_API_KEY": "test_dummy_key"}):
+            with mock.patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")):
+                with self.assertRaises(core.APIConnectionError) as ctx:
+                    core.search_flights("BGW", "ZRH", "2027-01-15")
+        self.assertEqual(ctx.exception.category, "timeout")
+
+    def test_detect_llm_engine_cloud_modes(self):
+        offline_ollama = {"available": False, "reachable": False, "provider": "none", "model": None, "models": [], "reason": "offline"}
+        with mock.patch("flight_agent.load_local_env", return_value=False), \
+             mock.patch("flight_agent.check_ollama_status", return_value=offline_ollama):
+            # No keys -> honest fallback
+            with mock.patch.dict("os.environ", {}, clear=True):
+                eng = core.detect_llm_engine()
+                self.assertFalse(eng["available"])
+                self.assertEqual(eng["provider"], "fallback")
+            # Optional free Gemini key -> Gemini cloud agent
+            with mock.patch.dict("os.environ", {"GEMINI_API_KEY": "dummy_test_key"}, clear=True):
+                eng = core.detect_llm_engine()
+                self.assertTrue(eng["available"])
+                self.assertEqual(eng["provider"], "gemini")
+            # Optional free Groq key -> Groq cloud agent
+            with mock.patch.dict("os.environ", {"GROQ_API_KEY": "dummy_test_key"}, clear=True):
+                eng = core.detect_llm_engine()
+                self.assertTrue(eng["available"])
+                self.assertEqual(eng["provider"], "groq")
+
+
+class TestStreamlitAppRendering(unittest.TestCase):
+    def test_streamlit_chat_search_followup_and_error_state(self):
+        from streamlit.testing.v1 import AppTest
+
+        sample = load_sample_drct_payload()
+        cloud_fallback = {
+            "available": False,
+            "provider": "fallback",
+            "provider_label": "Rule-Based Fallback",
+            "model": None,
+            "base_url": None,
+            "reason": "cloud mode without LLM key",
+        }
+
+        with mock.patch("flight_agent.search_flights", return_value=sample), \
+             mock.patch("flight_agent.detect_llm_engine", return_value=cloud_fallback):
+            at = AppTest.from_file(str(PROJECT_DIR / "streamlit_app.py"), default_timeout=15)
+            at.run()
+            self.assertFalse(at.exception, f"Initial render raised: {at.exception}")
+
+            at.chat_input[0].set_value(
+                "Find me an affordable flight from Baghdad to Zurich on 2027-01-15 under €1,500"
+            ).run()
+            self.assertFalse(at.exception, f"Search render raised: {at.exception}")
+            self.assertEqual(len(at.session_state["travel_state"].ranked_offers), 12)
+            self.assertGreaterEqual(len(at.dataframe), 1)
+
+            at.chat_input[0].set_value("Which flights include checked baggage?").run()
+            self.assertFalse(at.exception, f"Follow-up render raised: {at.exception}")
+            self.assertIn("25 kg", at.session_state["messages"][-1]["content"])
+
+        # Verify DNS error renders cleanly without crashing the Streamlit app
+        dns_err = core.NetworkResolutionError(
+            "Could not resolve sandbox-api.drct.aero",
+            details="[Errno 8] nodename nor servname provided, or not known",
+        )
+        with mock.patch("flight_agent.search_flights", side_effect=dns_err), \
+             mock.patch("flight_agent.detect_llm_engine", return_value=cloud_fallback):
+            at_err = AppTest.from_file(str(PROJECT_DIR / "streamlit_app.py"), default_timeout=15)
+            at_err.run()
+            at_err.chat_input[0].set_value("Baghdad to Zurich on 2027-01-15").run()
+            self.assertFalse(at_err.exception, f"Error state crashed app: {at_err.exception}")
+            self.assertEqual(at_err.session_state["travel_state"].last_error["category"], "dns_error")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,25 @@
+# Secrets & environment files (NEVER commit)
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# macOS & editor artifacts
+.DS_Store
+.vscode/
+.idea/
+
+# Local backup & temporary scratch outputs
+flight_agent_backup.py
+drct_results.json
+drct_results_backup.json
+drct_results_formatted.json
