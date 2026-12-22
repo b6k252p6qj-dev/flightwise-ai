@@ -1388,33 +1388,35 @@ if not has_offers:
     with center_col:
         if not has_messages:
             st.markdown(
-                f"""
-                <div class="fw-welcome">
-                    <h2>Where would you like to fly?</h2>
-                    <p>
-                        Describe your trip in natural language — including origin, destination, date, budget, or priorities.
-                        FlightWise AI decides which tools to call, fetches live DRCT flight offers, ranks real trade-offs,
-                        and answers follow-up questions in conversation.
-                    </p>
-                    <div class="fw-cap-grid">
-                        <div class="fw-cap-card">
-                            <div style="color:#1E3A8A;">{icon("sparkles")}</div>
-                            <h4>Natural Conversation</h4>
-                            <p>Say "Find me an affordable flight from Baghdad to Zurich under €1,500" — the agent clarifies missing details automatically.</p>
-                        </div>
-                        <div class="fw-cap-card">
-                            <div style="color:#1E3A8A;">{icon("wrench")}</div>
-                            <h4>Real Tool Execution</h4>
-                            <p>Calls airport lookup, live DRCT flight search, ranking, and offer inspection tools with full step-by-step transparency.</p>
-                        </div>
-                        <div class="fw-cap-card">
-                            <div style="color:#1E3A8A;">{icon("luggage")}</div>
-                            <h4>Zero Fabrication</h4>
-                            <p>Every fare, layover, flight number, and baggage allowance is grounded strictly in returned API data.</p>
+                clean_html_block(
+                    f"""
+                    <div class="fw-welcome">
+                        <h2>Where would you like to fly?</h2>
+                        <p>
+                            Describe your trip in natural language — including origin, destination, date, budget, or priorities.
+                            FlightWise AI decides which tools to call, fetches live DRCT flight offers, ranks real trade-offs,
+                            and answers follow-up questions in conversation.
+                        </p>
+                        <div class="fw-cap-grid">
+                            <div class="fw-cap-card">
+                                <div style="color:#1E3A8A;">{icon("sparkles")}</div>
+                                <h4>Natural Conversation</h4>
+                                <p>Say "Find me an affordable flight from Baghdad to Zurich under €1,500" — the agent clarifies missing details automatically.</p>
+                            </div>
+                            <div class="fw-cap-card">
+                                <div style="color:#1E3A8A;">{icon("wrench")}</div>
+                                <h4>Real Tool Execution</h4>
+                                <p>Calls airport lookup, live DRCT flight search, ranking, and offer inspection tools with full step-by-step transparency.</p>
+                            </div>
+                            <div class="fw-cap-card">
+                                <div style="color:#1E3A8A;">{icon("luggage")}</div>
+                                <h4>Zero Fabrication</h4>
+                                <p>Every fare, layover, flight number, and baggage allowance is grounded strictly in returned API data.</p>
+                            </div>
                         </div>
                     </div>
-                </div>
-                """,
+                    """
+                ),
                 unsafe_allow_html=True,
             )
 
@@ -1508,9 +1510,9 @@ else:
         st.caption("Ask a follow-up:")
         followups = [
             ("Rank by fastest instead", "Show me the fastest option instead"),
-            ("Checked baggage included?", "Which of these flights include checked baggage?"),
+            ("Checked baggage included?", "Does the recommended flight include checked baggage?"),
             ("Compare the top 2", "Compare the top 2 options and explain the trade-off"),
-            ("Layover wait times", "What are the layover airports and wait times?"),
+            ("Departure & layover times", "What time does the recommended flight depart and arrive?"),
         ]
         f_cols = st.columns(2)
         for idx, (label, prompt_val) in enumerate(followups):
@@ -1582,6 +1584,9 @@ else:
                 f"(max stops: {state.max_stops if state.max_stops is not None else 'any'}). "
                 "Ask the agent in chat to relax stops or airline restrictions."
             )
+            if st.button("Show all offers (clear stop filters)", type="primary"):
+                st.session_state["pending_prompt"] = "Show all offers with any stops"
+                st.rerun()
         else:
             if state.budget_currency_mismatch:
                 st.info(

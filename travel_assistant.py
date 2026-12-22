@@ -747,7 +747,7 @@ def _extract_route_from_text(text: str, airports_db: Dict[str, List[Dict[str, An
     if m_ar:
         return m_ar.group(1).strip(), m_ar.group(2).strip()
 
-    # Only treat single-city phrases as a destination change when explicitly framed as changing destination
+    # Single-city destination change when explicitly framed as changing destination
     m_dest = re.search(
         r"\b(?:fly to|flying to|change destination to|destination to|switch destination to|instead to|what about flying to|check flights to)\s+([A-Za-z\u0600-\u06FF][A-Za-z\u0600-\u06FF\s]{1,20}?)(?=\s+(?:on|under|instead|please)|[,\.\?!]|$)",
         text,
@@ -758,19 +758,40 @@ def _extract_route_from_text(text: str, airports_db: Dict[str, List[Dict[str, An
         if cand and _matches_exact_airport_or_city(cand, airports_db):
             destination = cand
 
+    # Single-city origin change when explicitly framed as changing departure city
+    m_orig = re.search(
+        r"\b(?:fly from|flying from|depart from|departing from|leave from|leaving from|change origin to|origin to|switch origin to|start from|from)\s+([A-Za-z\u0600-\u06FF][A-Za-z\u0600-\u06FF\s]{1,20}?)(?=\s+(?:instead|on|under|please)|[,\.\?!]|$)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if m_orig and not origin:
+        # Only treat bare "from X" as an origin change when accompanied by "instead" or explicit verb
+        matched_prefix = m_orig.group(0).lower()
+        if (not matched_prefix.startswith("from ")) or ("instead" in text.lower()):
+            cand = _clean_city_phrase(m_orig.group(1))
+            if cand and _matches_exact_airport_or_city(cand, airports_db):
+                origin = cand
+
     return origin, destination
 
 
 def _parse_priority_and_filters(text: str) -> Tuple[Optional[str], Optional[int]]:
-    lower = text.lower()
+    lower = text.lower().strip()
     priority = None
     max_stops = None
 
-    if re.search(r"\b(direct|non-?stop|no stops|0 stops)\b", lower):
-        max_stops = 0
-        priority = "fewest_stops"
-    elif re.search(r"\b(max(?:imum)?\s*1\s*stop|at most 1 stop|one stop)\b", lower):
-        max_stops = 1
+    # Do NOT treat interrogative questions ("Is it direct or does it have stops?") as a hard max_stops=0 filter!
+    is_direct_question = bool(
+        re.search(r"\b(is it|is this|is the|are there|does it|does the|any|how many)\b.*\b(direct|non-?stop|stop|stops)\b", lower)
+        or (lower.endswith("?") and re.search(r"\b(direct|non-?stop)\b", lower) and not re.search(r"\b(only|find|show|prefer|want|need|filter)\b", lower))
+    )
+
+    if not is_direct_question:
+        if re.search(r"\b(direct|non-?stop|no stops|0 stops)\b", lower):
+            max_stops = 0
+            priority = "fewest_stops"
+        elif re.search(r"\b(max(?:imum)?\s*1\s*stop|at most 1 stop|one stop only)\b", lower):
+            max_stops = 1
 
     if re.search(r"\b(fastest|shortest|quickest|least time|less travel time|minimum duration|quick)\b", lower):
         priority = "fastest"
@@ -882,6 +903,13 @@ def _select_referenced_offer(user_message: str, ranked: List[Dict[str, Any]]) ->
 def _fallback_followup_answer(user_message: str, state: TravelState) -> str:
     ranked = state.ranked_offers
     if not ranked:
+        if state.offers:
+            return (
+                f"There are **{len(state.offers)} loaded flight offer(s)** for **{state.origin_code} -> {state.destination_code}** "
+                f"on **{state.departure_date}**, but none match your active filters "
+                f"(max stops: {state.max_stops if state.max_stops is not None else 'any'}). "
+                "Say *\"show all stops\"* or *\"clear stops filter\"* to view all offers."
+            )
         return "There are no active flight results yet. Tell me your route and departure date to start a search."
 
     lower = user_message.lower()
@@ -991,7 +1019,35 @@ def _fallback_followup_answer(user_message: str, state: TravelState) -> str:
             f"and **{cheapest['stops']} stop(s)**. {cheapest['recommendation_reason']}"
         )
 
-    if any(k in lower for k in ("compare", "difference", "top 2", "top two", "option 1", "option 2")):
+    if any(k in lower for k in ("what time", "depart", "arrive", "departure", "arrival", "schedule", "when does")):
+        fnums = ", ".join(top.get("flight_numbers") or []) or "Flight"
+        seg_lines = []
+        for idx, s in enumerate(top.get("segments") or [], start=1):
+            seg_lines.append(
+                f"- **Segment {idx} ({s['airline']} {s['flight_number']}):** "
+                f"{s['origin_code']} {s['departure_date']} {s['departure_time']} -> "
+                f"{s['destination_code']} {s['arrival_date']} {s['arrival_time']}"
+            )
+        seg_block = ("\n" + "\n".join(seg_lines)) if seg_lines else ""
+        return (
+            f"Schedule for **Option #{top['rank']} ({top['airline']}, {fnums})** on **{state.origin_code} -> {state.destination_code}**:\n"
+            f"- **Departure:** {top['departure_date']} at **{top['departure_time']}** ({top['origin']})\n"
+            f"- **Arrival:** {top['arrival_date']} at **{top['arrival_time']}** ({top['destination']})\n"
+            f"- **Total Duration:** {format_duration(top['duration_seconds'])} ({'Direct' if top['stops'] == 0 else str(top['stops']) + ' stop(s)'})"
+            f"{seg_block}"
+        )
+
+    if any(k in lower for k in ("why", "explain", "recommend")):
+        fnums = ", ".join(top.get("flight_numbers") or []) or "Flight"
+        return (
+            f"**Why Option #{top['rank']} ({top['airline']}, {fnums}) is recommended:**\n"
+            f"- **Route & Date:** {state.origin_code} -> {state.destination_code} on {state.departure_date}\n"
+            f"- **Price & Duration:** {format_price(top['price'], top['currency'])} | {format_duration(top['duration_seconds'])} | "
+            f"{'Direct' if top['stops'] == 0 else str(top['stops']) + ' stop(s)'}\n"
+            f"- **Ranking Basis ({PRIORITY_LABELS.get(state.priority, state.priority)}):** {top['recommendation_reason']}"
+        )
+
+    if any(k in lower for k in ("compare", "difference", " vs ", "versus", "top 2", "top two", "between")):
         if len(ranked) >= 2:
             a, b = ranked[0], ranked[1]
             p_diff = b["price"] - a["price"]

@@ -54,7 +54,11 @@ class TestAirportLookup(unittest.TestCase):
     def test_major_airport_prioritized_for_london(self):
         london = core.find_airports("London", self.airports)
         self.assertTrue(len(london) >= 2)
-        self.assertEqual(london[0].get("type"), "large_airport")
+        self.assertEqual(london[0]["code"], "LHR")
+        amman = core.find_airports("Amman", self.airports)
+        self.assertEqual(amman[0]["code"], "AMM")
+        zurich_umlaut = core.find_airports("Zürich", self.airports)
+        self.assertEqual(zurich_umlaut[0]["code"], "ZRH")
 
     def test_unknown_city_returns_empty(self):
         self.assertEqual(core.find_airports("AtlantisNotACity", self.airports), [])
@@ -339,6 +343,30 @@ class TestTravelAssistantWorkflows(unittest.TestCase):
         self.assertFalse(r5.needs_clarification)
         self.assertEqual(len(calls), 1)
         self.assertNotIn("departure date", r5.message.lower())
+
+        # Follow-up 5: asking "Is it direct or does it have stops?" must NOT silently set max_stops=0
+        r6 = assistant.handle_message("Is it direct or does it have stops?", state)
+        self.assertFalse(r6.did_search)
+        self.assertIsNone(state.max_stops)
+        self.assertEqual(len(state.ranked_offers), 12)
+
+        # Follow-up 6: schedule question must return exact departure & arrival times
+        r7 = assistant.handle_message("What time does it depart and arrive?", state)
+        self.assertFalse(r7.did_search)
+        self.assertIn("departure", r7.message.lower())
+        self.assertIn("arrival", r7.message.lower())
+
+        # Follow-up 7: "Why did you recommend Option 1?" must explain Option #1 specifically
+        r8 = assistant.handle_message("Why did you recommend Option 1?", state)
+        self.assertFalse(r8.did_search)
+        self.assertIn("why option #1", r8.message.lower())
+
+        # Follow-up 8: changing origin ("Fly from Istanbul instead") must re-search IST -> ZRH keeping date & budget
+        r9 = assistant.handle_message("Fly from Istanbul instead", state)
+        self.assertTrue(r9.did_search)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1], ("IST", "ZRH", "2027-01-15"))
+        self.assertEqual(state.budget, 1500.0)
 
     def test_baggage_followup_honest_when_api_omits_baggage(self):
         """Regression test: when API omits baggage data, report unavailable and never fabricate."""

@@ -3,6 +3,7 @@ import json
 import os
 import re
 import socket
+import unicodedata
 import urllib.request
 import urllib.error
 from datetime import date, datetime, time
@@ -236,10 +237,20 @@ CITY_ALIASES = {
 }
 
 
+def _strip_accents(text):
+    return "".join(
+        ch for ch in unicodedata.normalize("NFKD", str(text or ""))
+        if not unicodedata.combining(ch)
+    )
+
+
 def normalize_city(city):
     city = str(city or "").strip().lower()
     city = re.sub(r"\s+", " ", city)
-    return CITY_ALIASES.get(city, city)
+    if city in CITY_ALIASES:
+        return CITY_ALIASES[city]
+    ascii_city = _strip_accents(city)
+    return CITY_ALIASES.get(ascii_city, ascii_city)
 
 
 def load_airports():
@@ -255,7 +266,8 @@ def load_airports():
 
         for row in reader:
             code = (row.get("iata_code") or "").strip().upper()
-            city = (row.get("municipality") or "").strip().lower()
+            raw_city = (row.get("municipality") or "").strip()
+            city = _strip_accents(raw_city).lower()
             scheduled = (row.get("scheduled_service") or "").lower()
 
             if code and city and scheduled == "yes":
@@ -263,7 +275,7 @@ def load_airports():
                     "code": code,
                     "name": (row.get("name") or "").strip(),
                     "country": (row.get("iso_country") or "").strip(),
-                    "city": (row.get("municipality") or "").strip(),
+                    "city": raw_city,
                     "type": (row.get("type") or "").strip().lower(),
                 })
 
@@ -274,6 +286,13 @@ _AIRPORT_TYPE_PRIORITY = {
     "large_airport": 0,
     "medium_airport": 1,
     "small_airport": 2,
+}
+
+# Primary international hub codes prioritized when a city has multiple large airports
+_PRIMARY_HUB_CODES = {
+    "BGW", "EBL", "BSR", "NJF", "ZRH", "GVA", "LHR", "CDG", "IST",
+    "DXB", "AUH", "DOH", "AMM", "CAI", "RUH", "JED", "KWI", "JFK",
+    "FRA", "MUC", "AMS", "VIE", "MAD", "FCO", "LAX", "ORD", "SIN",
 }
 
 
@@ -314,6 +333,7 @@ def find_airports(city, airports):
         unique.values(),
         key=lambda item: (
             _AIRPORT_TYPE_PRIORITY.get(item.get("type", ""), 3),
+            0 if item["code"] in _PRIMARY_HUB_CODES else 1,
             item["name"],
         ),
     )
